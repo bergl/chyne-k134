@@ -7,6 +7,7 @@ Interactive 3D model of house K-134 (Premonstrátů 1000, Chýně) and its garde
 - **Floors, heights, windows and rooms:** the sales drawings (D17), including the section and elevations.
 - **Plot boundary:** digitised from the survey sketch (662 m² against the registered 657 m²).
 - **Garden layout:** placed from the listing photos, accurate to about ±1 m.
+- **Roof and solar panels:** measured on an aerial photo (Dec 2026), fitted to the surveyed roof outline to about ±0.15 m. 20 modules of about 1.13 × 1.90 m (roughly 9 kWp) in two rows of six and four pairs, tilted about 12° toward the garden; gravel roof, light parapet capping, the skylight, vent pipes and the white outdoor unit. The same photo added three manhole covers in the parking area, four raised beds near the back fence and the public bench on the path behind the garden.
 - **Surrounding Chýně:** building outlines, streets, fields and green areas traced from the OpenStreetMap map (© OpenStreetMap contributors, ODbL). They are placed through the plot's S-JTSK points; the house's own outline in the map lands within 1.5 m of the model. Neighbouring houses of the same type (single, paired or in short rows) are drawn as copies of K-134. Other buildings are simple blocks with heights estimated from footprint size.
 
 **Rendering:**

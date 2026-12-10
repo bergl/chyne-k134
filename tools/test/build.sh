@@ -1,5 +1,6 @@
 python3 - <<'PY'
-s=open('../../src/index.html').read()
+import os
+s=open(os.environ.get('SRC','/home/user/chyne-k134/src/index.html')).read()
 s=s.replace('https://cdn.jsdelivr.net/npm/three@0.160.0/','/node_modules/three/')
 s=s.replace('https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.7.6/','/node_modules/three-mesh-bvh/')
 s=s.replace('https://cdn.jsdelivr.net/npm/three-gpu-pathtracer@0.0.23/','/node_modules/three-gpu-pathtracer/')

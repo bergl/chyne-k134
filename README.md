@@ -12,7 +12,7 @@ Interactive 3D model of house K-134 (Premonstrátů 1000, Chýně) and its garde
 
 **Rendering:**
 - **Quality levels:** Standard, High and Ultra, chosen in the Sun tab.
-- **Seasons:** one picker in the toolbar. Autumn adds falling leaves and a leaf pile; winter adds snowfall, snow cover and a snowman. Layers can switch the weather off.
+- **Seasons:** one picker in the toolbar. Autumn adds falling leaves and a leaf pile; winter adds snowfall, snow cover and a snowman. Layers can switch the weather off. The weather stays outdoors: no snow, flakes or leaves in the rooms (the roof, terrace and loggia get theirs), and in cut-away views nothing falls over the open house.
 - **Lighting:** image-based lighting from the sky, with ambient occlusion (GTAO) on High and Ultra.
 - **Glass and water:** windows and water reflect the garden live; Ultra adds true refraction.
 - **Plants:** procedural trees and grass that sway in a wind you can adjust.

@@ -13,10 +13,11 @@ Interactive 3D model of house K-134 (Premonstrátů 1000, Chýně) and its garde
 
 **Controls:**
 - **Top left:** Tools opens the tools panel; View opens a pop-up with the camera views, the rooms, the house cutaway, the season and what is shown in the scene. While editing, Undo / Redo and an "Editing · Done" chip appear here too.
-- **Top right:** the Layers button (map type and the common overlays, like a web map) with the compass under it.
+- **Top right:** the Layers button (map type and the common overlays, like a web map) with the compass under it; click the compass to turn the view so north is up.
 - **Tools panel:** a View | Edit switch, Measure and Photo, then the tabs Map, Sun, Save and Info. Editing adds Build and Terrain (the two garden levels and the ground profile measured from the air).
 
 **Rendering:**
+- **Christmas:** on by default in December (View → Show in the scene). Icicle lights along the roof parapet, lights on the loggia balustrade, round the front door and garage, along the pergola and spiralled round two garden trees, plus a lit Christmas tree on a free patch of lawn (or your own: Build → Seasonal → Christmas tree). Warm white, or colourful; brighter after sunset.
 - **Quality levels:** Standard, High and Ultra, chosen in the Sun tab.
 - **Seasons:** one picker in the View pop-up. Autumn adds falling leaves and a leaf pile; winter adds snowfall, snow cover and a snowman. Layers can switch the weather off. The weather stays outdoors: no snow, flakes or leaves in the rooms (the roof, terrace and loggia get theirs), and in cut-away views nothing falls over the open house.
 - **Lighting:** image-based lighting from the sky, with ambient occlusion (GTAO) on High and Ultra.

@@ -547,6 +547,10 @@ table.facts td{border-bottom:1px solid var(--line)}
 .vp-rooms > summary{text-transform:none;letter-spacing:0;font-family:var(--f-body);font-size:12.5px;font-weight:600;color:var(--ink);background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:7px 10px}
 .vp-rooms[open] > summary{margin-bottom:6px}
 .gis-basetiles{margin-bottom:8px}
+
+#compass{pointer-events:auto !important;cursor:pointer}
+#compass:hover{filter:brightness(1.06)}
+#compass:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 /* ---------- Map tab and the identify card ---------- */
 .gis-seg{flex-wrap:wrap;margin:2px 0 6px;backdrop-filter:none}
 .gis-seg button{flex:1 1 auto;font-size:12.5px;padding:6px 8px}
@@ -936,6 +940,7 @@ const TYPES = {
   standing:{f:[['style','Type',STONE_STYLES],['w','Width',.15,2,.05],['d','Thickness',.1,1.5,.05],['h','Height',.3,4,.05]]},
   stonegroup:{f:[['h','Tallest stone',.5,3.5,.05],['w','Stone width',.2,1.2,.05]]},
   snowman:{f:[['h','Height',.6,2.5,.05]]},
+  xmastree:{f:[['h','Height',1,4,.05]]},
   leafpile:{f:[['w','Diameter',.6,4,.05],['h','Height',.2,1.2,.05]]},
   steppers:{f:[['n','Number of stones',2,16,1,''],['gap','Spacing',.4,1.2,.05],['w','Stone size',.3,.9,.05]]}, timberframe:{f:[['w','Width',1,5,.1],['d','Depth',.1,3,.1],['h','Height',1.5,3,.05]]},
   tableset:{f:[['w','Table length',.8,3,.1]]}, umbrella:{f:[['w','Diameter',2,4,.1]]},
@@ -1016,6 +1021,7 @@ const LIBRARY = [
     ['Stepping stones','steppers',{n:5,gap:.65,w:.5},'5 stones']]],
   ['Seasonal',[
     ['Snowman','snowman',{h:1.5},'1.5 m'],
+    ['Christmas tree','xmastree',{h:2.2},'2.2 m, lit'],
     ['Leaf pile','leafpile',{w:1.7,h:.55},'Ø1.7 m']]],
   ['Beds & hedges',[
     ['Hedge','wall',{mat:'hedge',w:5,d:.8,h:1.6},'5 m'],
@@ -2710,6 +2716,7 @@ function footprint(o){
     case 'stonegroup': return ellipseFP(o, p.w*3.2, p.w*2.4, 12);
     case 'steppers': return rectFP(o, p.w, p.n*p.gap);
     case 'snowman': return ellipseFP(o, p.h*.45, p.h*.45, 14);
+    case 'xmastree': return ellipseFP(o, p.h*.38, p.h*.38, 16);
     case 'leafpile': return ellipseFP(o, p.w, p.w*.85, 16);
     case 'paving': if (p.shape==='oval' || p.shape==='organic'){ const r=o.rot*Math.PI/180, c=Math.cos(r), sn=Math.sin(r); return shapeLocal(p, o.id).map(([lx,lz])=>[o.x+lx*c+lz*sn, o.y-lx*sn+lz*c]); } return rectFP(o, p.w, p.d);
     case 'timberframe': return rectFP(o, p.w, Math.max(.2,p.d));
@@ -3010,6 +3017,7 @@ function buildObject(o){
       else { const m = box(p.w, p.h, p.d, pm, 0, p.h/2, 0); fitUV(m.geometry, p.w, p.d, ts); g.add(m); gravelScatter(g, p, null, o.id); }
       break; }
     case 'snowman': g.add(makeSnowman(p.h, o.id)); break;
+    case 'xmastree': g.add(makeXmasTree(p.h, o.id)); break;
     case 'leafpile': g.add(makeLeafPile(p.w, p.h, o.id)); break;
     case 'standing': g.add(standingStoneMesh(p.style||'menhir', p.w, p.h, p.d, o.id)); break;
     case 'stonegroup': { const H=p.h, W=p.w;
@@ -3822,7 +3830,7 @@ const LAYERS = [
   ['proposed','Proposed projects',true],['existing','Existing garden elements',true],['trees','Trees & plants',true],
   ['roof','Roof',true],['furniture','Furniture',true],['rooms','Room labels',true],
   ['dims','Plot & house dimensions',false],['fence','Boundary fence (assumed)',true],['plot','Plot boundary line',true],
-  ['sky','Sky & clouds',true],['grass','Grass blades',true],['dog','Dog',true],['cat','Cat',true],['swimmer','Swimmer in the pool',true],['weather','Falling leaves (autumn) & snow (winter)',true],['city','Surrounding Chýně (buildings, streets)',true],['pv','Solar panels on the roof (20 modules)',true],['snap','Snap moves to 10 cm',true],['stats','Performance stats (FPS, draw calls)',false]
+  ['sky','Sky & clouds',true],['grass','Grass blades',true],['dog','Dog',true],['cat','Cat',true],['swimmer','Swimmer in the pool',true],['weather','Falling leaves (autumn) & snow (winter)',true],['xmas','Christmas lights & tree (on in December)',new Date().getMonth()===11],['xmascol','Colourful Christmas lights',false],['city','Surrounding Chýně (buildings, streets)',true],['pv','Solar panels on the roof (20 modules)',true],['snap','Snap moves to 10 cm',true],['stats','Performance stats (FPS, draw calls)',false]
 ];
 function renderLayers(){
   const el = document.getElementById('tab-layers');
@@ -4444,6 +4452,160 @@ const UIX = (()=>{
   return {sync, show};
 })();
 
+/* ================= CHRISTMAS: lights on the house, the pergola and garden trees; a Christmas tree =================
+   On by default in December (View → Show in the scene → Christmas lights & tree). The bulbs are GPU points:
+   each has its own colour and twinkle phase, drawn additively, so a few thousand cost about one draw call per string set.
+   Brighter and larger after sunset. Warm white on the house unless "Colourful Christmas lights" is ticked;
+   the Christmas tree is always multicoloured. A tree of your own (Build → Seasonal → Christmas tree) replaces the
+   one placed automatically on a free patch of lawn near the house. */
+const XMAS_COLS = [[1,.18,.12],[.12,.9,.25],[.2,.45,1],[1,.62,.08],[.95,.2,.85],[1,.95,.75]];
+const XMAS_WARM = [1,.72,.36];
+const xmasMat = new THREE.ShaderMaterial({
+  uniforms:{uTime:{value:0}, uPx:{value:800}, uNight:{value:0}, uOrtho:{value:0}},
+  vertexShader:`attribute vec3 aCol; attribute float aPhase; attribute float aSize;
+    uniform float uTime, uPx, uNight, uOrtho; varying vec3 vC; varying float vI;
+    void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mv;
+      float tw = .5 + .5*sin(uTime*(1.1 + fract(aPhase*7.13)*1.9) + aPhase*6.2832);
+      vI = mix(.7, 1.15, uNight) * mix(.62, 1.0, tw);
+      float s = aSize * mix(.42, 1.0, uNight) * mix(.85, 1.12, tw);
+      gl_PointSize = clamp(uOrtho > .5 ? s*uPx : s*uPx / -mv.z, 1.5, 72.0); vC = aCol; }`,
+  fragmentShader:`varying vec3 vC; varying float vI; uniform float uNight;
+    void main(){ float r = length(gl_PointCoord - .5)*2.0; if (r > 1.0) discard;
+      float core = smoothstep(.34, .0, r), halo = pow(1.0 - r, 2.4) * mix(.3, .95, uNight);
+      gl_FragColor = vec4((vC*(halo + core*1.25) + vec3(core*.55)) * vI, 1.0); }`,
+  transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, toneMapped:false, fog:false });
+function xmasPoints(pos, cols, size){                         // pos: flat xyz; cols: [r,g,b] per bulb or one colour for all
+  const n = pos.length/3, g = new THREE.BufferGeometry(), c = new Float32Array(n*3), ph = new Float32Array(n), sz = new Float32Array(n);
+  for (let i=0;i<n;i++){ const k = Array.isArray(cols[0]) ? cols[i % cols.length] : cols; c[i*3]=k[0]; c[i*3+1]=k[1]; c[i*3+2]=k[2]; ph[i] = (Math.sin(i*12.9898 + pos[i*3]*78.233)*43758.5453) % 1; sz[i] = size; }
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('aCol', new THREE.BufferAttribute(c, 3));
+  g.setAttribute('aPhase', new THREE.BufferAttribute(ph.map(Math.abs), 1)); g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
+  const p = new THREE.Points(g, xmasMat); p.raycast = ()=>{}; p.frustumCulled = false; p.renderOrder = 8; return p;
+}
+// bulbs along a polyline of [x, y, z] points; sag hangs each span like a cable between its ends
+function xmasStrand(pts, spacing, sag=0, out=[]){
+  for (let i=0;i+1<pts.length;i++){ const a = pts[i], b = pts[i+1], L = Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]), n = Math.max(1, Math.round(L/spacing));
+    for (let k=0;k<n;k++){ const t = k/n; out.push(a[0]+(b[0]-a[0])*t, a[1]+(b[1]-a[1])*t - sag*4*t*(1-t), a[2]+(b[2]-a[2])*t); } }
+  const z = pts[pts.length-1]; out.push(z[0], z[1], z[2]); return out;
+}
+function offsetPoly(poly, d){                                   // the outline pushed outward by d metres
+  let a2 = 0; for (let i=0;i<poly.length;i++){ const [x1,y1] = poly[i], [x2,y2] = poly[(i+1)%poly.length]; a2 += x1*y2 - x2*y1; }
+  const s = a2 > 0 ? -1 : 1;
+  return poly.map((p, i)=>{ const a = poly[(i-1+poly.length)%poly.length], b = poly[(i+1)%poly.length];
+    const n1 = [p[1]-a[1], -(p[0]-a[0])], n2 = [b[1]-p[1], -(b[0]-p[0])], l1 = Math.hypot(...n1)||1, l2 = Math.hypot(...n2)||1;
+    const nx = n1[0]/l1 + n2[0]/l2, ny = n1[1]/l1 + n2[1]/l2, l = Math.hypot(nx, ny)||1, k = 1/Math.max(.5, (nx*n1[0]/l1 + ny*n1[1]/l1)/l);
+    return [p[0] + s*nx/l*d*k, p[1] + s*ny/l*d*k]; });
+}
+
+// the Christmas tree: four tiers, baubles, a star and a spiral of lights
+const xmasNeedle = M({color:0x1d4a2a, roughness:.88, flatShading:true}); xmasNeedle.userData.part = 'Needles';
+const xmasBark = M({color:0x4a3424, roughness:.95}); xmasBark.userData.part = 'Trunk';
+const xmasBaubles = [0xc0172b, 0xd9a520, 0xc7ccd4, 0x1e4fa8].map(c=>{ const m = M({color:c, roughness:.22, metalness:.65}); m.userData.part = 'Baubles'; return m; });
+const xmasStarMat = M({color:0xffd257, emissive:0xffb81c, emissiveIntensity:1.6, roughness:.35, metalness:.4}); xmasStarMat.userData.part = 'Star';
+function makeXmasTree(h, seedStr){
+  const g = new THREE.Group(), sd = hashStr(String(seedStr || 'x')); let s = sd; const rnd = ()=>{ s = (s*16807) % 2147483647; return s/2147483647; };
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(.05*h, .065*h, .2*h, 8), xmasBark); trunk.position.y = .1*h; g.add(trunk);
+  const tiers = 4, R = .38*h, rAt = y=>{ for (let i=tiers-1;i>=0;i--){ const y0 = .16*h + i*.19*h, y1 = y0 + .36*h; if (y >= y0 && y <= y1) return R*(1 - i*.2)*(1 - (y - y0)/(y1 - y0)); } return 0; };
+  for (let i=0;i<tiers;i++){ const r = R*(1 - i*.2), geo = new THREE.ConeGeometry(r, .36*h, 16, 3, true), pa = geo.attributes.position;
+    for (let k=0;k<pa.count;k++){ const y = pa.getY(k); if (y < .17*h){ const f = 1 + .08*Math.sin(k*1.7 + sd); pa.setX(k, pa.getX(k)*f); pa.setZ(k, pa.getZ(k)*f); } }
+    geo.computeVertexNormals(); const m = new THREE.Mesh(geo, xmasNeedle); m.position.y = .16*h + i*.19*h + .18*h; g.add(m);
+    const base = new THREE.Mesh(new THREE.CircleGeometry(r, 16).rotateX(Math.PI/2), xmasNeedle); base.position.y = .16*h + i*.19*h; g.add(base); }
+  for (let i=0;i<Math.round(22*h/2.2);i++){ const y = .22*h + rnd()*.66*h, a = rnd()*Math.PI*2, r = rAt(y)*.96; if (r < .05) continue;
+    const b = new THREE.Mesh(new THREE.SphereGeometry(.028*h, 10, 8), xmasBaubles[i % xmasBaubles.length]); b.position.set(Math.cos(a)*r, y - .02*h, Math.sin(a)*r); g.add(b); }
+  const star = new THREE.Shape(); for (let i=0;i<10;i++){ const a = i/10*Math.PI*2 - Math.PI/2, r = (i % 2 ? .045 : .11)*h; i ? star.lineTo(Math.cos(a)*r, -Math.sin(a)*r) : star.moveTo(Math.cos(a)*r, -Math.sin(a)*r); }
+  const starGeo = new THREE.ExtrudeGeometry(star, {depth:.025*h, bevelEnabled:false}).center();
+  for (const r of [0, Math.PI/2]){ const sm = new THREE.Mesh(starGeo, xmasStarMat); sm.position.y = h*1.0; sm.rotation.y = r; g.add(sm); }   // two crossed stars read as a star from every side
+  g.traverse(m=>{ if (m.isMesh){ m.castShadow = true; m.receiveShadow = true; } });
+  const out = new THREE.Group(); out.add(mergeMeshes(g));
+  const pos = []; const turns = 7, n = Math.round(150*h/2.2);
+  for (let i=0;i<n;i++){ const t = i/n, y = .2*h + t*.74*h, a = t*turns*Math.PI*2 + sd, r = rAt(y) + .025*h; if (r < .04) continue; pos.push(Math.cos(a)*r, y, Math.sin(a)*r); }
+  out.add(xmasPoints(pos, XMAS_COLS, .1*Math.max(1, h/2.2)));
+  return out;
+}
+
+const XMAS = (()=>{
+  const grp = new THREE.Group(); grp.name = 'xmas'; scene.add(grp);
+  const deco = new THREE.Group(); deco.visible = false; scene.add(deco); let decoTree = null;
+  let sig = '', lastT = 0, nightSig = '';
+  function houseLights(colourful){
+    const P = [], cols = colourful ? XMAS_COLS : XMAS_WARM;
+    // icicles along the roof parapet: a line of bulbs with drops of two to five below it
+    const ring = offsetPoly(UF_POLY, .04), top = 6.97;
+    const pts = ring.concat([ring[0]]).map(([x, y])=>[x, top, y]); xmasStrand(pts, .2, 0, P);
+    let k = 0; for (let i=0;i+1<pts.length;i++){ const a = pts[i], b = pts[i+1], L = Math.hypot(b[0]-a[0], b[2]-a[2]), n = Math.floor(L/.45);
+      for (let j=1;j<n;j++){ const t = j/n, x = a[0]+(b[0]-a[0])*t, z = a[2]+(b[2]-a[2])*t, drops = 2 + (hashStr('i'+(k++)) % 4);
+        for (let d=1;d<=drops;d++) P.push(x, top - d*.09, z); } }
+    // the loggia balustrade, and the frame of the front door and the garage
+    const lg = offsetPoly(GF_POLY, .04); xmasStrand([lg[6], lg[7]].map(([x, y])=>[x, 4.4, y]).concat([[lg[7][0], 4.4, 3.84]]), .14, 0, P);
+    const ex = GF_POLY[1][0] + .07; xmasStrand([[ex, .05, 3.72], [ex, 2.33, 3.72], [ex, 2.33, 4.78], [ex, .05, 4.78]], .13, 0, P);
+    xmasStrand([[ex, 2.3, .45], [ex, 2.3, 3.44]], .13, 0, P);
+    return xmasPoints(P, cols, .085);
+  }
+  function gardenLights(colourful){
+    const P = [], cols = colourful ? XMAS_COLS : XMAS_WARM;
+    for (const o of state.objects){ if (!visibleObj(o)) continue;
+      if (o.type === 'pergola'){ let fp; try { fp = footprint(o); } catch(e){ continue; } const y = objBase(o) + (o.p?.h || 2.6) - .03;
+        xmasStrand(fp.concat([fp[0]]).map(([x, z])=>[x, y, z]), .16, .14, P); } }
+    // up to two garden trees get a spiral of lights round their crowns
+    const trees = state.objects.filter(o=>o.type === 'tree' && visibleObj(o) && (o.p?.h || 0) >= 2.5).sort((a, b)=>Math.hypot(a.x, a.y - 4) - Math.hypot(b.x, b.y - 4)).slice(0, 2);
+    for (const o of trees){ let r = 1.2; try { const fp = footprint(o); r = Math.max(...fp.map(([x, y])=>Math.hypot(x - o.x, y - o.y)))*.75; } catch(e){}
+      const h = o.p.h, b = objBase(o), n = Math.round(60 + h*12);
+      for (let i=0;i<n;i++){ const t = i/n, y = b + h*(.38 + .55*t), rr = Math.max(.25, r*(1 - t*.75)), a = t*Math.PI*2*6; P.push(o.x + Math.cos(a)*rr, y, o.y + Math.sin(a)*rr); } }
+    return P.length ? xmasPoints(P, cols, .08) : null;
+  }
+  // a free patch of lawn near the house for the automatic tree, toward the side boundary: seen from the terrace, out of the middle of the lawn
+  function freeSpot(){
+    const fps = []; for (const o of state.objects){ if (!visibleObj(o) || TYPES[o.type]?.indoor) continue; try { fps.push(footprint(o)); } catch(e){} }
+    const inside = (p, poly)=>{ let c = false; for (let i=0, j=poly.length-1; i<poly.length; j=i++){ const [xi, yi] = poly[i], [xj, yj] = poly[j]; if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj-xi)*(p[1]-yi)/(yj-yi) + xi) c = !c; } return c; };
+    let best = [-6, 9], bs = -1e9;
+    for (let x=-20; x<=-2; x+=.5) for (let y=0; y<=13; y+=.5){ const p = [x, y]; if (!inside(p, PLOT)) continue;
+      let clr = 9; for (const fp of fps){ for (const q of fp) clr = Math.min(clr, Math.hypot(q[0]-x, q[1]-y)); if (inside(p, fp)) clr = -1; }
+      for (let i=0;i<PLOT.length;i++){ const a = PLOT[i], b = PLOT[(i+1)%PLOT.length], dx = b[0]-a[0], dy = b[1]-a[1], L = dx*dx+dy*dy, t = Math.max(0, Math.min(1, ((x-a[0])*dx+(y-a[1])*dy)/L)); clr = Math.min(clr, Math.hypot(x-a[0]-t*dx, y-a[1]-t*dy)); }
+      const sc = Math.min(clr, 2.2)*3 - Math.hypot(x + 3.5, y - 11)*.35; if (clr > 1.1 && sc > bs){ bs = sc; best = p; } }
+    return best;
+  }
+  function rebuild(){
+    for (const c of [...grp.children]){ grp.remove(c); c.geometry?.dispose(); }
+    const col = !!ui.layers.xmascol; grp.add(houseLights(col)); const g = gardenLights(col); if (g) grp.add(g);
+    const own = state.objects.some(o=>o.type === 'xmastree' && visibleObj(o));
+    if (!decoTree){ decoTree = makeXmasTree(2.3, 'deco-xmas'); deco.add(decoTree); }
+    deco.userData.want = !own;
+    if (!own){ const [x, y] = freeSpot(); deco.position.set(x, levelAt(x, y), y); deco.rotation.y = .4; }
+    shadowDirty = true;
+  }
+  function tick(now){
+    const on = ui.layers.xmas !== false;
+    grp.visible = on; deco.visible = on && !!deco.userData.want;
+    if (!on) return;
+    xmasMat.uniforms.uTime.value = now/1000;
+    const H = renderer.domElement.height;
+    if (camera === ortho){ xmasMat.uniforms.uOrtho.value = 1; xmasMat.uniforms.uPx.value = H*ortho.zoom/(ortho.top - ortho.bottom); }
+    else { xmasMat.uniforms.uOrtho.value = 0; xmasMat.uniforms.uPx.value = H*.5/Math.tan(camera.fov*Math.PI/360); }
+    if (now - lastT < 400) return; lastT = now;
+    const s = JSON.stringify([ui.layers.xmascol, state.objects.filter(o=>/^(pergola|tree|xmastree)$/.test(o.type) || !TYPES[o.type]?.indoor).map(o=>[o.type, o.x, o.y, o.rot, o.p?.h, o.p?.w, o.p?.d, o.hidden, o.state]), state.garden.low, state.garden.h, state.garden.dist]);
+    if (s !== sig){ sig = s; rebuild(); }
+    const ns = sunUI.day + '|' + sunUI.time; if (ns !== nightSig){ nightSig = ns; const alt = sunPosition(sunDate()).alt; xmasMat.uniforms.uNight.value = THREE.MathUtils.clamp((-alt + 2)/8, 0, 1); }
+  }
+  return {tick, rebuild};
+})();
+
+/* ---------- the compass: click to turn the view so north is up ---------- */
+{ const cp = document.getElementById('compass');
+  cp.setAttribute('role', 'button'); cp.setAttribute('tabindex', '0'); cp.removeAttribute('aria-hidden');
+  cp.setAttribute('aria-label', 'Turn the view to face north'); const tt = document.createElementNS('http://www.w3.org/2000/svg', 'title'); tt.textContent = 'Face north'; cp.prepend(tt);
+  const north = -SITE.xAz*Math.PI/180;                         // the scene direction (x, z) that points north
+  let anim = null;
+  function faceNorth(){
+    if (walk.on){ setStatus('Leave the walk to turn the view to north.'); return; }
+    if (camera === ortho){ const from = Math.atan2(ortho.up.z, ortho.up.x); let d = north - from; d = Math.atan2(Math.sin(d), Math.cos(d));
+      anim = {t0:performance.now(), f:k=>{ const a = from + d*k; ortho.up.set(Math.cos(a), 0, Math.sin(a)); ortho.lookAt(ocontrols.target); }}; }
+    else { const off = camera.position.clone().sub(controls.target), hl = Math.hypot(off.x, off.z), from = Math.atan2(-off.z, -off.x); let d = north - from; d = Math.atan2(Math.sin(d), Math.cos(d));
+      anim = {t0:performance.now(), f:k=>{ const a = from + d*k; camera.position.set(controls.target.x - Math.cos(a)*hl, camera.position.y, controls.target.z - Math.sin(a)*hl); controls.update(); }}; }
+  }
+  cp.addEventListener('click', faceNorth);
+  cp.addEventListener('keydown', e=>{ if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); faceNorth(); } });
+  (function step(){ if (anim){ const k = Math.min(1, (performance.now() - anim.t0)/650), e = k < .5 ? 2*k*k : 1 - (-2*k + 2)**2/2; anim.f(e); if (k >= 1) anim = null; } requestAnimationFrame(step); })();
+}
+
 /* ---------- labels overlay ---------- */
 const labelsEl = document.getElementById('labels');
 const labelPool = [];
@@ -4488,7 +4650,7 @@ const compassN = document.getElementById('compass-n');
 function updateCompass(){
   const f = V(); camera.getWorldDirection(f);
   // azimuth of the screen-up direction; in plan view screen-up is plan −y
-  const az = camera===ortho ? SITE.xAz - 90 : SITE.xAz + Math.atan2(f.z, f.x)*180/Math.PI;
+  const az = camera===ortho ? SITE.xAz + Math.atan2(ortho.up.z, ortho.up.x)*180/Math.PI : SITE.xAz + Math.atan2(f.z, f.x)*180/Math.PI;
   compassN.setAttribute('transform', `rotate(${-az})`);
 }
 
@@ -5604,7 +5766,7 @@ ball.castShadow = true; ball.visible = false; scene.add(ball);
 const dog = {chase:{}, lastChase:0, extraY:0, crouch:0, lastPile:0, pile:{}, x:-6.5, y:3.2, yaw:Math.PI, h:0, speed:0, phase:0, state:'wander', target:null, timer:2, wag:.3, look:null, sit:0, sniff:0, hop:0, bubble:'', bubbleUntil:0, carrying:false};
 const pointer = {x:0, y:0, t:-1e9, vx:0, vy:0};
 const ballSt = {flying:false, t:0, dur:1, a:null, b:null, onGround:false};
-const DOG_BLOCK = new Set(['snowman','standing','stonegroup','sauna_cube','sofa','grill','boulder','pool','pond','pool_round','hottub','sauna_barrel','sauna_cabin','shed','wall','bed','steps','pillar','carport']);
+const DOG_BLOCK = new Set(['snowman','xmastree','standing','stonegroup','sauna_cube','sofa','grill','boulder','pool','pond','pool_round','hottub','sauna_barrel','sauna_cabin','shed','wall','bed','steps','pillar','carport']);
 const HOUSE_KEEPOUT = insetPoly(GF_POLY,-.35);
 let blockers = null, blockersT = 0, blockersOf = null;
 function dogFree(x,y){ // the animals call this every frame, so the obstacle outlines are cached for half a second
@@ -6423,7 +6585,7 @@ function loop(now){
   if (envDirty && now-lastEnv > 250) updateEnv();
   if (!photo && Q().reflect && (reflFace >= 0 || (reflDirty && now-lastRefl > (moving ? 1500 : 600)))) stepReflections();
   if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); }
-  GIS.tick(now);
+  GIS.tick(now); XMAS.tick(now);
   renderFrame();
   if (photo && now-photoStatusT > 250){ photoStatusT = now;
     if (photo.kind==='pt') setStatus(ptStatus());

@@ -17,6 +17,7 @@ node phototest.mjs test.html new high   # photo mode finishes without GL errors 
 node shots.mjs new high test.html       # deterministic screenshots of 21 views; python3 cmp.py base new high compares two sets
 node ptexit.mjs test.html high          # path-traced photo: runs, restarts, and leaves the live scene exactly as it was
 node seasontest.mjs new test.html 1     # weather stays outdoors: no snow cover, flakes or leaves inside the house (measured), plus screenshots
+node compasshot.mjs new test.html       # compass in the bottom-right corner on desktop and phones; no button over it or off screen
 PTO='{"samples":24}' node pttest.mjs test.html pt garden 24 480 300 ultra   # a path-traced picture of a view (garden, aerial, pool, kitchen, living, …) for review
 node lab_start.mjs test_prod.html 1280 800 1 0   # start-up timeline
 ```

@@ -13,7 +13,8 @@ Interactive 3D model of house K-134 (Premonstrátů 1000, Chýně) and its garde
 
 **Controls:**
 - **Top left:** Tools opens the tools panel; View opens a pop-up with the camera views, the rooms, the house cutaway, the season and what is shown in the scene. While editing, Undo / Redo and an "Editing · Done" chip appear here too.
-- **Top right:** the Layers button (map type and the common overlays, like a web map) with the compass under it; click the compass to turn the view so north is up.
+- **Top right:** the Layers button (map type and the common overlays, like a web map).
+- **Bottom right:** the compass; click it to turn the view so north is up.
 - **Tools panel:** a View | Edit switch, Measure and Photo, then the tabs Map, Sun, Save and Info. Editing adds Build and Terrain (the two garden levels and the ground profile measured from the air).
 
 **Rendering:**
@@ -56,7 +57,7 @@ Interactive 3D model of house K-134 (Premonstrátů 1000, Chýně) and its garde
   - A quadtree is walked front to back each frame. It skips areas outside the view, and an occlusion horizon hides houses fully behind closer buildings. The horizon only hides what is farther away than the wall that drew it, and K-134 itself never hides anything, so houses stay visible through its windows and in cut-away views. Houses near the plot cast shadows through invisible stand-ins, so shadows never depend on the camera.
   - Layers → Performance stats shows FPS, draw calls, and how many houses are drawn at each level or culled.
 
-**On phones:** the page has a proper mobile viewport, so it opens in the phone layout. It can be added to the home screen (Share → Add to Home Screen on iPhone, Install app on Android) and then runs full screen like an app.
+**On phones:** the page has a proper mobile viewport, so it opens in the phone layout. The compass stays in the bottom-right corner; the walking and photo buttons sit beside it (with shorter labels on narrow phones), and an open tools sheet slides over it. It can be added to the home screen (Share → Add to Home Screen on iPhone, Install app on Android) and then runs full screen like an app.
 
 The app is a single static `index.html` and uses Three.js 0.160, three-mesh-bvh 0.7.6 and three-gpu-pathtracer 0.0.23 from jsDelivr. To run it locally, open the file in a browser or serve the folder with any static server.
 

@@ -4,9 +4,9 @@ Offline steps that make the files the app loads for everything beyond the garden
 
 | file | what | from |
 |---|---|---|
-| `gis/terrain.bin` | ground heights, 6 nested 105 × 105 grids, ±130 m … ±4160 m round the plot | ČÚZK DMR 5G (2 m, 8 m), corrected by DMP OK where it sees bare ground |
-| `gis/city.bin` | 2,275 buildings within 2.4 km: outline, roof mesh, roof colour | OpenStreetMap outlines (from RÚIAN), DMP OK 0.5 m surface, ČÚZK orthophoto |
-| `gis/trees.bin` | 22,437 trees within 2 km: position, height, crown radius, colour, conifer flag | DMP OK − ground (canopy height), orthophoto |
+| `gis/terrain.json` | ground heights, 6 nested 105 × 105 grids, ±130 m … ±4160 m round the plot | ČÚZK DMR 5G (2 m, 8 m), corrected by DMP OK where it sees bare ground |
+| `gis/city.json` | 2,275 buildings within 2.4 km: outline, roof mesh, roof colour | OpenStreetMap outlines (from RÚIAN), DMP OK 0.5 m surface, ČÚZK orthophoto |
+| `gis/trees.json` | 22,437 trees within 2 km: position, height, crown radius, colour, conifer flag | DMP OK − ground (canopy height), orthophoto |
 | `gis/r/landuse_in.png`, `landuse_out.png` | land-use maps for the terrain (±1 km at 1 m, ±4 km at 4 m) | OpenStreetMap |
 | `gis/r/ortho_y.jpg`, `ortho_z.jpg` | the orthophoto for ±2 km and ±4 km | ČÚZK orthophoto WMS |
 | `gis/extras.json` | 53 ponds and pools, 39 power-line runs (501 towers and poles) within ±4 km | OpenStreetMap |
@@ -38,6 +38,7 @@ python3 $W/trees.py                           # -> gis/trees.bin
 python3 $W/landuse.py                         # -> gis/r/landuse_in.png, landuse_out.png
 python3 $W/prep.py wide                       # -> gis/r/ortho_y.jpg, ortho_z.jpg
 python3 $W/extras.py                          # -> gis/extras.json (water areas, power lines)
+python3 $W/pack.py                            # gis/{terrain,city,trees}.bin -> .json the page loads (gzip + base64)
 ```
 
 `prep.py lists` prints the exact tile sizes; the ČÚZK ImageServer answers small tiles (250–500 px) in seconds and large ones in minutes.
@@ -59,6 +60,10 @@ Coordinates: S-JTSK (EPSG:5514) ↔ plan frame by the affine in `terrain.py` (`A
 - **Land use** (`landuse.py`): OSM areas by priority, built-up gardens where buildings stand close together, roads by class width.
 
 ## Binary formats (little endian)
+
+The steps write `.bin` files (not kept in git); `pack.py` wraps each as `{"gz": base64(gzip(bytes))}` in a `.json` of the same
+name, because a claude.ai artifact serves `.bin` files as downloads that public-link visitors do not get. The page unpacks them
+with `DecompressionStream('gzip')`.
 
 - `terrain.bin`: 6 × 105 × 105 uint16, cm above 300 m; level k spans ±130·2^k m at 2.5·2^k m, row 0 = north, column 0 = west.
 - `city.bin`: `CYB1`, u32 nBuildings, nVerts, nTris, ringBytes; per building 12 B (u8 type, u8 r,g,b roof, u16 nOuter, nInner,

@@ -1,5 +1,6 @@
 
 <title>Chýně K-134 Garden Studio</title>
+<meta name="claude:search" content="Interactive 3D model of a house and its garden in Chýně, set in the surrounding village: terrain, buildings, trees, ponds and power lines built from open map and lidar data. Orbit or walk through the rooms, edit garden objects, switch seasons, time of day and historical map layers, and render photos. A garden planner and small 3D village viewer.">
 <meta name="claude:viewport-fit-sides" content="cover">
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/","three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/","three-mesh-bvh":"https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.7.6/build/index.module.js","three-gpu-pathtracer":"https://cdn.jsdelivr.net/npm/three-gpu-pathtracer@0.0.23/build/index.module.js"}}
@@ -789,7 +790,13 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 clearTimeout(window.__bootT);                                                                                   // the engine is here
-const TERRAIN_P = fetch('gis/terrain.bin').then(r=>r.ok ? r.arrayBuffer() : null).catch(()=>null);              // the ground heights load while the scene is built
+// the village's binary data come as {"gz": base64 of gzip} (tools/city/pack.py): JSON is served to everyone wherever the page lives
+async function unpack(path){
+  const r = await fetch(path); if (!r.ok) throw new Error(path + ': ' + r.status);
+  const b = atob((await r.json()).gz), u = new Uint8Array(b.length); for (let i=0;i<b.length;i++) u[i] = b.charCodeAt(i);
+  return new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+}
+const TERRAIN_P = unpack('gis/terrain.json').catch(()=>null);                                     // the ground heights load while the scene is built
 await new Promise(r=>{ const t = setTimeout(r, 150); requestAnimationFrame(()=>{ clearTimeout(t); setTimeout(r, 0); }); });   // one paint first: the toolbar and the loading note appear before the heavy work
 
 /* ================= SOURCE DATA (metres, plan frame) =================
@@ -2279,7 +2286,7 @@ const PV = {w:1.134, l:1.903, tilt:12, blocks:[[9.94,.62,6],[6.68,.62,6],[.5,.47
 
 /* ================= SITE: surroundings, plot line, fences ================= */
 /* ================= TERRAIN: today's ground for 4 km around the plot =================
-   gis/terrain.bin: six nested grids centred on the map squares' centre (C5) and aligned with S-JTSK, 105 × 105 heights each:
+   gis/terrain.json (packed terrain.bin): six nested grids centred on the map squares' centre (C5) and aligned with S-JTSK, 105 × 105 heights each:
    level k covers ±130·2^k m at 2.5·2^k m spacing (±130 m … ±4160 m); uint16 cm above 300 m, row 0 = north, column 0 = west.
    Heights: ČÚZK DMR 5G (lidar 2009–13) corrected by the surface model DMP OK wherever that sees bare ground (so the estate's
    new grading is in), DMR 5G alone beyond 2 km; each level is prefiltered to its spacing, its edge vertices follow the next
@@ -2437,7 +2444,7 @@ const cityGroup = new THREE.Group(); scene.add(cityGroup);
   blds.castShadow = blds.receiveShadow = true; blds.name = 'city-old'; cityGroup.add(blds);
 })();
 /* ================= THE VILLAGE: every building of Chýně and its neighbours, 2.4 km round the plot =================
-   gis/city.bin, made offline from the OpenStreetMap outlines (© OpenStreetMap contributors, ODbL; in Czechia they come from the
+   gis/city.json (packed city.bin), made offline from the OpenStreetMap outlines (© OpenStreetMap contributors, ODbL; in Czechia they come from the
    cadastre RÚIAN) and the ČÚZK surface model DMP OK (0.5 m) over today's ground: each roof is a simplified mesh of the measured
    roof surface (within about 0.3 m), so gables, hips, sheds, flat roofs, wings and annexes come out as they are; trees over a
    roof were left out by their colour in the orthophoto, the blurred edge band was replaced by local plane fits. Roof colours
@@ -2523,13 +2530,13 @@ const CITY3D = (()=>{
     shadowDirty = true; reflDirty = true;
   }
   async function load(){
-    try { const r = await fetch('gis/city.bin'); if (!r.ok) throw new Error(r.status); build(await r.arrayBuffer()); }
+    try { build(await unpack('gis/city.json')); }
     catch(e){ console.warn('village buildings', e); }
   }
   return {load, st, group, material, uNight};
 })();
 /* ================= THE VILLAGE'S TREES: 22 000 trees measured from the air =================
-   gis/trees.bin, made offline: canopy height = ČÚZK surface model DMP OK (0.5 m) − today's ground, buildings and power lines
+   gis/trees.json (packed trees.bin), made offline: canopy height = ČÚZK surface model DMP OK (0.5 m) − today's ground, buildings and power lines
    masked, kept where the orthophoto is green or in crown shade; each local top (window growing with the height) is a tree,
    its crown radius from 16 rays, its summer colour the orthophoto's; dark, narrow, tall crowns and the needle-leaved forest
    of OpenStreetMap are conifers. Inside the plot nothing: the garden has its own trees.
@@ -2683,7 +2690,7 @@ const VTREES = (()=>{
     if (scene.fog){ U.uFog.value.copy(scene.fog.color); U.uFogNear.value = scene.fog.near; U.uFogFar.value = scene.fog.far; }
   }
   async function load(){
-    try { const r = await fetch('gis/trees.bin'); if (!r.ok) throw new Error(r.status); build(await r.arrayBuffer()); }
+    try { build(await unpack('gis/trees.json')); }
     catch(e){ console.warn('village trees', e); }
   }
   return {load, update, st, group};

@@ -9,6 +9,7 @@ const p = await (await b.newContext({viewport:{width:960,height:600}})).newPage(
 p.on('pageerror',e=>console.log('PAGEERR '+e.stack)); p.on('console',m=>{ if (m.type()==='error' && !m.text().includes('404')) console.log('ERR', m.text().slice(0,300)); });
 await p.goto('http://localhost:8765/'+page, {timeout:240000, waitUntil:'domcontentloaded'});
 await p.waitForFunction(()=>window.__T && window.__T.frames >= 3, null, {timeout:300000});
+const sel = (q, v)=>p.evaluate(([q, v])=>{ const s = document.querySelector(q); s.value = v; s.dispatchEvent(new Event('change', {bubbles:true})); }, [q, v]);   // the selects live in the View pop-up
 const frames = (n)=>p.evaluate((n)=>new Promise(r=>{ let k=0; const f=()=>{ if (++k>=n) r(); else requestAnimationFrame(f); }; requestAnimationFrame(f); }), n);
 await p.evaluate((q)=>{ window.__freezeT = 1e6; document.querySelector(`[data-q=${q}]`).click();
   for (const k of ['dog','cat','swimmer','weather']){ const c = document.querySelector('[data-layer='+k+']'); if (c && c.checked){ c.checked = false; c.dispatchEvent(new Event('change')); } }
@@ -17,7 +18,7 @@ await p.evaluate((q)=>{ window.__freezeT = 1e6; document.querySelector(`[data-q=
   const d = document.getElementById('s-day'); if (d){ d.value = 172; d.oninput(); }
 }, q);
 const setSun = (t)=>p.evaluate((t)=>{ const e = document.getElementById('s-time'); e.value = t; e.oninput(); }, t);
-const season = (s)=>p.selectOption('#seasonSel', s);
+const season = (s)=>sel('#seasonSel', s);
 await season('summer'); await setSun(15); await p.waitForTimeout(1500);
 const V = [
   // name, {pos,tgt} | {room, wpos, yaw, pitch}, extras
@@ -47,15 +48,15 @@ const only = ONLY ? new Set(ONLY.split(',')) : null;
 for (const [name, v, ex = {}] of V){ if (only && !only.has(name)) continue;
   const t0 = Date.now();
   if (ex.sun) await setSun(ex.sun); if (ex.season) await season(ex.season);
-  if (ex.cut){ if (await p.evaluate(()=>__d.walk.on)) await p.selectOption('#viewSel','aerial'); await p.selectOption('#cutSel', ex.cut); }
-  if (v.room){ await p.selectOption('#viewSel','room:'+v.room); if (v.wpos) await p.evaluate((v)=>{ __d.walk.pos.set(...v.wpos); __d.walk.yaw=v.yaw; __d.walk.pitch=v.pitch; }, v); }
-  else if (v.view){ await p.selectOption('#viewSel', v.view); }
-  else { if (await p.evaluate(()=>__d.ui.view !== 'aerial')) await p.selectOption('#viewSel','aerial'); await p.evaluate((v)=>{ __d.persp.position.set(...v.pos); __d.controls.target.set(...v.tgt); __d.controls.update(); }, v); }
+  if (ex.cut){ if (await p.evaluate(()=>__d.walk.on)) await sel('#viewSel','aerial'); await sel('#cutSel', ex.cut); }
+  if (v.room){ await sel('#viewSel','room:'+v.room); if (v.wpos) await p.evaluate((v)=>{ __d.walk.pos.set(...v.wpos); __d.walk.yaw=v.yaw; __d.walk.pitch=v.pitch; }, v); }
+  else if (v.view){ await sel('#viewSel', v.view); }
+  else { if (await p.evaluate(()=>__d.ui.view !== 'aerial')) await sel('#viewSel','aerial'); await p.evaluate((v)=>{ __d.persp.position.set(...v.pos); __d.controls.target.set(...v.tgt); __d.controls.update(); }, v); }
   await frames(3); await p.waitForTimeout(700);                       // timers: grass rebuild, reflections throttle
   await frames(2); await p.evaluate(()=>window.__settle()); await frames(4); await p.evaluate(()=>window.__settle()); await frames(3);
   await p.screenshot({path:`shots/${tag}_${q}_${name}.png`});
   const st = await p.evaluate(()=>JSON.stringify({nb:window.__nbStats(), calls:window.__T.calls}));
   console.log(name, st, ((Date.now()-t0)/1000).toFixed(0)+'s');
-  if (ex.sun) await setSun(15); if (ex.season) await season('summer'); if (ex.cut) await p.selectOption('#cutSel','all');
+  if (ex.sun) await setSun(15); if (ex.season) await season('summer'); if (ex.cut) await sel('#cutSel','all');
 }
 await b.close();

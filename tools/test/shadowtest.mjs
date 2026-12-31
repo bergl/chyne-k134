@@ -4,10 +4,11 @@ import fs from 'fs';
 const [page = 'test.html', N = '40'] = process.argv.slice(2);
 const b = await chromium.launch({executablePath:'/opt/pw-browsers/chromium', args:['--use-gl=angle','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 const p = await (await b.newContext({viewport:{width:480,height:300}})).newPage();
+const sel = (q, v)=>p.evaluate(([q, v])=>{ const s = document.querySelector(q); s.value = v; s.dispatchEvent(new Event('change', {bubbles:true})); }, [q, v]);   // the selects live in the View pop-up
 p.on('pageerror',e=>console.log('PAGEERR '+e.stack));
 await p.goto('http://localhost:8765/'+page, {timeout:240000, waitUntil:'domcontentloaded'});
 await p.waitForFunction(()=>window.__T && window.__T.frames >= 3, null, {timeout:300000});
-await p.evaluate(()=>{ window.__freezeT = 1e6; document.querySelector('[data-q=standard]').click(); }); await p.selectOption('#seasonSel', process.env.SEASON || 'summer'); await p.waitForTimeout(3000);
+await p.evaluate(()=>{ window.__freezeT = 1e6; document.querySelector('[data-q=standard]').click(); }); await sel('#seasonSel', process.env.SEASON || 'summer'); await p.waitForTimeout(3000);
 const frames = (n)=>p.evaluate((n)=>new Promise(r=>{ let k=0; const f=()=>{ if (++k>=n) r(); else requestAnimationFrame(f); }; requestAnimationFrame(f); }), n);
 await p.evaluate(()=>{ const R = __d.renderer, gl = R.getContext(), S = __d.shadowSplit;
   const read = ()=>{ const map = __d.sun.shadow.map, fbo = R.properties.get(map).__webglFramebuffer, px = new Uint8Array(map.width*map.height*4);

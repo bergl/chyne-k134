@@ -18,7 +18,7 @@ await p.evaluate(()=>{ window.__freezeT = 1e6; document.querySelector('[data-q=s
 
 const sel = (id, v)=>p.evaluate(([id, v])=>{ const el = document.querySelector(id); el.value = v; el.dispatchEvent(new Event('change')); }, [id, v]);
 // ---------- winter
-await p.selectOption('#seasonSel','winter'); await frames(3);
+await sel('#seasonSel','winter'); await frames(3);
 await p.evaluate(()=>{ __d.snow.cover = 1; __d.snow.level = 1; __d.controls.target.set(7, 1, 4.4); __d.persp.position.set(-6, 12, 20); __d.controls.update(); }); await frames(4); await p.waitForTimeout(1800); await frames(3);   // (the sweep that gives new materials their snow runs every 1.5 s)
 const snowRes = await p.evaluate(()=>{
   const r = __d.renderer, sc = __d.scene, gl = r.getContext(), Ortho = __d.ortho.constructor;

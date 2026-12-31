@@ -10,7 +10,7 @@ await p.goto('http://localhost:8765/'+page, {timeout:240000, waitUntil:'domconte
 await p.waitForFunction(()=>window.__T && window.__T.frames >= 3, null, {timeout:300000});
 await p.evaluate(()=>{ window.__freezeT = 1e6; document.querySelector('[data-q=standard]').click(); for (const k of ['dog','cat','swimmer','weather','grass','sky']){ const c = document.querySelector('[data-layer='+k+']'); if (c && c.checked){ c.checked = false; c.dispatchEvent(new Event('change')); } }
   const w = document.getElementById('s-wind'); w.value = 0; w.oninput(); });
-await p.selectOption('#seasonSel','summer'); await p.waitForTimeout(2500);
+await p.evaluate(()=>{ const s = document.querySelector('#seasonSel'); s.value = 'summer'; s.dispatchEvent(new Event('change', {bubbles:true})); }); await p.waitForTimeout(2500);
 await p.evaluate(()=>{ const R = __d.renderer, gl = R.getContext(), S = __d.scene;
   window.__pose = (pos, yaw, pitch, fov)=>{ const c = __d.persp; c.position.set(...pos); c.rotation.set(0,0,0); c.rotation.order = 'YXZ'; c.rotation.y = yaw; c.rotation.x = pitch; if (fov){ c.fov = fov; c.updateProjectionMatrix(); } c.updateMatrixWorld(true); };
   const grab = (noOcc)=>{ window.__nbNoOcc = noOcc; for (const h of __d.nb.houses) h.lod = -1; __d.updNb(); R.setRenderTarget(null); R.render(S, __d.persp);

@@ -10,12 +10,12 @@ const frames = (n)=>p.evaluate((n)=>new Promise(r=>{ let k=0; const f=()=>{ if (
 if (process.env.KEEP) await p.evaluate(()=>{ window.__keep = true; });
 await p.evaluate((q)=>{ window.__freezeT = 1e6; document.querySelector(`[data-q=${q}]`).click(); for (const k of (window.__keep ? [] : ['dog','cat','swimmer','weather'])){ const c = document.querySelector('[data-layer='+k+']'); if (c && c.checked){ c.checked = false; c.dispatchEvent(new Event('change')); } }
   const tt = document.getElementById('toggleTools'); if (tt.getAttribute('aria-expanded') === 'true') tt.click(); const w = document.getElementById('s-wind'); w.value = 0; w.oninput(); const d = document.getElementById('s-day'); d.value = 172; d.oninput(); const e = document.getElementById('s-time'); e.value = 15; e.oninput(); }, q);
-await p.selectOption('#seasonSel', process.env.SEASON || 'summer'); await p.waitForTimeout(1500);
+await p.evaluate((v)=>{ const s = document.querySelector('#seasonSel'); s.value = v; s.dispatchEvent(new Event('change', {bubbles:true})); }, process.env.SEASON || 'summer'); await p.waitForTimeout(1500);
 if (process.env.SUN) await p.evaluate((t)=>{ const e = document.getElementById('s-time'); e.value = t; e.oninput(); }, +process.env.SUN);
 if (process.env.SEASON === 'winter') await p.waitForTimeout(9000);
 const views = {garden:{pos:[-14.6,1.7,7.6], tgt:[1,2.5,4.4]}, aerial:{pos:[-30,27,36], tgt:[-8,0,4]}, terrace:{pos:[-6,1.7,9.5], tgt:[1,1.2,5]}, pool:{pos:[-24,2.2,7.5], tgt:[-18.5,.4,1.5]}, pets:{pos:[-9.5,1.3,9.5], tgt:[-6,.5,5]}, street:{pos:[30,3,-14], tgt:[8,2,3]}, tree:{pos:[-9,1.6,9], tgt:[-5,2.4,5]}, leaf:{pos:[-7.6,2.3,6.6], tgt:[-5.2,2.9,4.9]}, kitchen:{room:'1.05', wpos:[4.3,0,5.2], yaw:-0.75, pitch:-.1}, living:{room:'1.05', wpos:[3.0,0,1.2], yaw:Math.atan2(-1,.05), pitch:-.18}};
 const v = views[view];
-if (v.room){ await p.selectOption('#viewSel','room:'+v.room); await p.evaluate((v)=>{ __d.walk.pos.set(...v.wpos); __d.walk.yaw=v.yaw; __d.walk.pitch=v.pitch; }, v); }
+if (v.room){ await p.evaluate((r)=>{ const s = document.querySelector('#viewSel'); s.value = 'room:'+r; s.dispatchEvent(new Event('change', {bubbles:true})); }, v.room); await p.evaluate((v)=>{ __d.walk.pos.set(...v.wpos); __d.walk.yaw=v.yaw; __d.walk.pitch=v.pitch; }, v); }
 else await p.evaluate((v)=>{ __d.persp.position.set(...v.pos); __d.controls.target.set(...v.tgt); __d.controls.update(); }, v);
 await frames(4); await p.evaluate(()=>window.__settle()); await frames(6);
 if (process.env.LIVE) await p.screenshot({path:`pt_${tag}_${view}_live.png`, timeout:300000});

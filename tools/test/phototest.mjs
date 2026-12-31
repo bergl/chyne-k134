@@ -9,8 +9,8 @@ await p.waitForFunction(()=>window.__T && window.__T.frames >= 3, null, {timeout
 const frames = (n)=>p.evaluate((n)=>new Promise(r=>{ let k=0; const f=()=>{ if (++k>=n) r(); else requestAnimationFrame(f); }; requestAnimationFrame(f); }), n);
 await p.evaluate((q)=>{ window.__freezeT = 1e6; document.querySelector(`[data-q=${q}]`).click(); for (const k of ['dog','cat','swimmer','weather']){ const c = document.querySelector('[data-layer='+k+']'); if (c && c.checked){ c.checked = false; c.dispatchEvent(new Event('change')); } }
   const tt = document.getElementById('toggleTools'); if (tt.getAttribute('aria-expanded') === 'true') tt.click(); const w = document.getElementById('s-wind'); w.value = 0; w.oninput(); const d = document.getElementById('s-day'); d.value = 172; d.oninput(); const e = document.getElementById('s-time'); e.value = 15; e.oninput(); }, q);
-await p.selectOption('#seasonSel','summer'); await p.waitForTimeout(1500);
-await p.evaluate(()=>{ __d.persp.position.set(-14.6,1.7,7.6); __d.controls.target.set(1,2.5,4.4); __d.controls.update(); }); await frames(4); await p.evaluate(()=>window.__settle()); await frames(4);
+await p.evaluate(()=>{ const s = document.querySelector('#seasonSel'); s.value = 'summer'; s.dispatchEvent(new Event('change', {bubbles:true})); }); await p.waitForTimeout(1500);
+await p.evaluate((a)=>{ if (a){ __d.persp.position.set(-120,45,140); __d.controls.target.set(-10,0,0); } else { __d.persp.position.set(-14.6,1.7,7.6); __d.controls.target.set(1,2.5,4.4); } __d.controls.update(); }, !!process.env.AERIAL); await frames(4); await p.evaluate(()=>window.__settle()); await frames(4);
 await p.evaluate(()=>{ while (__d.renderer.getContext().getError()); document.getElementById('photo').click(); });
 const t0 = Date.now(); let st = '';
 while (Date.now() - t0 < 240000){ st = await p.textContent('#status'); if (/Photo ready/.test(st)) break; await p.waitForTimeout(1500); }

@@ -2499,7 +2499,7 @@ const CITY3D = (()=>{
     for (const h of H){ const k = dv.getUint8(o++); h.rings = []; for (let j=0;j<k;j++, o+=2) h.rings.push(dv.getUint16(o, true)); }
     o = 20 + 12*nB + nR; o += o % 2;
     const X = new Int16Array(buf, o, nV), Y = new Int16Array(buf, o + nV*2, nV), Z = new Int16Array(buf, o + nV*4, nV), T = new Uint16Array(buf, o + nV*6, nT);
-    const tiles = new Map(), wall = new THREE.Color(), foot = new THREE.Color(), roof = new THREE.Color();
+    const tiles = new Map(), wall = new THREE.Color(), foot = new THREE.Color(), roof = new THREE.Color(), occ = [];
     let vo = 0, to = 0;
     for (const h of H){
       const nv = h.no + h.ni + h.np, px = i=>X[vo+i]/10, pz = i=>Y[vo+i]/10, pr = i=>Z[vo+i]/100;
@@ -2524,6 +2524,13 @@ const CITY3D = (()=>{
           put(ax,yb,az,nn,foot,u0,vb); put(bx,tb,bz,nn,wall,u1,vb2); put(bx,yb,bz,nn,foot,u1,vb);
           put(ax,yb,az,nn,foot,u0,vb); put(ax,ta,az,nn,wall,u0,va); put(bx,tb,bz,nn,wall,u1,vb2); } };
       ringWalls(0, h.no, true); let s = h.no; for (const n of h.rings){ ringWalls(s, n, false); s += n; }
+      if (Math.hypot(cx, cz) < 520){                            // as an occluder for the houses behind it: the outline's corners, walls from the lowest ground to the lowest eave
+        let eave = 1e9; for (let i=0;i<h.no;i++) eave = Math.min(eave, yg + pr(i));
+        const g0 = yb + .3, pts = [];
+        for (let i=0;i<h.no;i++){ const a = (i + h.no - 1) % h.no, b = (i + 1) % h.no;
+          const ux = px(i) - px(a), uz = pz(i) - pz(a), vx = px(b) - px(i), vz = pz(b) - pz(i), L = Math.hypot(ux, uz)*Math.hypot(vx, vz);
+          if (L > 0 && Math.abs(ux*vz - uz*vx)/L > .15) pts.push([px(i), pz(i)]); }
+        if (pts.length >= 3 && eave - g0 > 2) occ.push({pts, y0:g0, oh:eave - g0}); }
       // roof: flat-shaded triangles, turned to face up
       const P = new THREE.Vector3(), Q = new THREE.Vector3(), R = new THREE.Vector3(), nrm = new THREE.Vector3();
       for (let k=0;k<h.nt;k++){ let a = T[to+k*3], b = T[to+k*3+1], c = T[to+k*3+2];
@@ -2542,6 +2549,7 @@ const CITY3D = (()=>{
     }
     st.ready = true; st.ms = performance.now() - t0;
     const old = cityGroup.getObjectByName('city-old'); if (old){ cityGroup.remove(old); old.geometry.dispose(); }
+    if (nb.setOccluders) nb.setOccluders(occ); st.occluders = occ.length;
     shadowDirty = true; reflDirty = true;
   }
   async function load(){
@@ -2926,7 +2934,7 @@ function buildNeighbours(){
     if (Math.hypot(h.c.x + 3, h.c.z - 5) < 75) proxy.push(nb.lod1[mir].clone().applyMatrix4(m4));
     return h; });
   for (const b of CITY.b){ const pts = []; for (let i=1;i<b.length;i+=2) pts.push([b[i], b[i+1]]);
-    const y0 = Math.min(...pts.map(([x,z])=>groundY(x,z))), bb2 = bounds(pts, y0 + b[0], y0 - .3); ent.push({x:(bb2[0]+bb2[1])/2, z:(bb2[2]+bb2[3])/2, b:bb2, occ:pts, oh:b[0] - .3, y0}); }
+    const y0 = Math.min(...pts.map(([x,z])=>groundY(x,z))), bb2 = bounds(pts, y0 + b[0], y0 - .3); ent.push({x:(bb2[0]+bb2[1])/2, z:(bb2[2]+bb2[3])/2, b:bb2, occ:pts, oh:b[0] - .3, y0, cityB:true}); }
   if (plinths.length){                                           // the houses' base where the ground falls away under them
     const pg = [0, 1].map(m=>{ const pts = GF_POLY.map(([x,z])=>new THREE.Vector2(x, m ? -z : z)); const g = new THREE.ExtrudeGeometry(new THREE.Shape(pts), {depth:1, bevelEnabled:false});
       g.rotateX(Math.PI/2); return g; });                     // from y = 0 down to −1; the mirrored copy is the mirrored outline
@@ -2945,6 +2953,10 @@ function buildNeighbours(){
     if (q.some(l=>l.length === list.length)){ n.leaf = list; for (const e of list) e.box = new THREE.Box3(new THREE.Vector3(e.b[0], e.b[5], e.b[2]), new THREE.Vector3(e.b[1], e.b[4], e.b[3])); return n; }
     n.kids = q.map(l=>l.length ? tree(l, depth+1) : null); return n; };
   nb.root = tree(ent, 0); nb.ready = true;
+  // once the village is in (CITY3D), its buildings hide houses instead of the old blocks: {pts, y0, oh} each
+  nb.setOccluders = list=>{ const E = ent.filter(e=>!e.cityB);
+    for (const o of list){ const bb2 = bounds(o.pts, o.y0 + o.oh, o.y0 - .3); E.push({x:(bb2[0]+bb2[1])/2, z:(bb2[2]+bb2[3])/2, b:bb2, occ:o.pts, oh:o.oh, y0:o.y0}); }
+    nb.root = tree(E, 0); };
 }
 const NB_HZ = 192, nbHorizon = new Float32Array(NB_HZ), nbHzDist = new Float32Array(NB_HZ), nbFrustum = new THREE.Frustum(), nbPS = new THREE.Matrix4();
 let nbCx = 0, nbCz = 0;                                         // the camera in plan, for distances

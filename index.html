@@ -2352,9 +2352,29 @@ const TERRAIN = await (async ()=>{
   return {ok:true, ground, toPlan, toS, C5, levelOf, geo, draw, mapUV, NL, half, HZ};
 })();
 const groundY = TERRAIN.ground;
+// photo and map grounds seen from close by: a faint grain, fixed to the world, that fades out by 120 m (the pictures are 0.25–4 m a pixel)
+function groundDetail(m){
+  const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
+  m.onBeforeCompile = (sh, r)=>{ if (prev) prev.call(m, sh, r);
+    sh.vertexShader = 'varying vec3 vGdP;\n' + sh.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vGdP = (modelMatrix*vec4(transformed, 1.)).xyz;');
+    sh.fragmentShader = `varying vec3 vGdP;
+      float gdh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }
+      float gdn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3. - 2.*f); return mix(mix(gdh(i), gdh(i + vec2(1,0)), f.x), mix(gdh(i + vec2(0,1)), gdh(i + vec2(1,1)), f.x), f.y); }
+      ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      { float dd = distance(cameraPosition, vGdP), fade = 1. - smoothstep(25., 120., dd);
+        if (fade > 0.){ float g = gdn(vGdP.xz*2.7)*.5 + gdn(vGdP.xz*.9)*.3 + gdn(vGdP.xz*8.)*.2; diffuseColor.rgb *= mix(1., .84 + .32*g, fade); } }`); };
+  m.customProgramCacheKey = ()=> (prevKey ? prevKey.call(m) : '') + '|gd';
+  m.needsUpdate = true; return m;
+}
 const site = new THREE.Group(); scene.add(site);
 {
-  if (TERRAIN.ok){ const g = new THREE.Mesh(TERRAIN.geo(TERRAIN.NL - 1), mat.outside); g.position.y = -0.005; g.receiveShadow = true; g.frustumCulled = false; g.name = 'terrain'; site.add(g); TERRAIN.mesh = g; }
+  if (TERRAIN.ok){                                               // the land-use maps (OpenStreetMap) on the terrain: ±1 km at 1 m, then ±4 km at 4 m
+    const G = new THREE.Group(); G.name = 'terrain'; site.add(G); TERRAIN.mesh = G;
+    for (const [file, h, kmax, kmin] of [['landuse_in', 1040, 3, 0], ['landuse_out', 4160, TERRAIN.NL - 1, 4]]){
+      const m = groundDetail(mat.outside.clone()), g = new THREE.Mesh(TERRAIN.geo(kmax), m); TERRAIN.draw(g.geometry, kmax, kmin);
+      g.position.y = -0.005; g.receiveShadow = true; g.frustumCulled = false; G.add(g);
+      new THREE.TextureLoader().load('gis/r/' + file + '.png', tex=>{ tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+        TERRAIN.mapUV(tex, h); m.map = tex; m.color.set(0xffffff); m.needsUpdate = true; shadowDirty = true; }, undefined, ()=>{}); } }
   else { const g = new THREE.Mesh(new THREE.CircleGeometry(2500, 64), mat.outside);
     g.rotation.x = -Math.PI/2; g.position.set(0,-0.22,5); g.receiveShadow = true; site.add(g); }
 }
@@ -2452,6 +2472,14 @@ const CITY3D = (()=>{
     g.fillStyle = '#c9c9c9'; g.fillRect(x0+w/2-1, y0, 2, h); });
   facade.wrapS = facade.wrapT = THREE.RepeatWrapping; facade.anisotropy = renderer.capabilities.getMaxAnisotropy();
   const material = new THREE.MeshStandardMaterial({vertexColors:true, map:facade, roughness:.88});
+  const uNight = {value:0};                                       // after dusk about a third of the windows are lit, warm, each its own brightness
+  material.onBeforeCompile = sh=>{ sh.uniforms.uNight = uNight;
+    sh.vertexShader = 'varying vec3 vCwP;\n' + sh.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vCwP = (modelMatrix*vec4(transformed, 1.)).xyz;');
+    sh.fragmentShader = 'uniform float uNight;\nvarying vec3 vCwP;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      if (uNight > 0.){ vec2 f = fract(vMapUv); float w = step(.36, f.x)*step(f.x, .64)*step(.2, f.y)*step(f.y, .7);
+        vec2 cell = floor(vMapUv) + floor(vCwP.xz/9.); float h = fract(sin(dot(cell, vec2(12.9898, 78.233)))*43758.5453);
+        totalEmissiveRadiance += w*step(h, .36)*uNight*vec3(1., .72, .42)*(.8 + h*3.); }`); };
+  material.customProgramCacheKey = ()=>'village';
   snowify(material);
   const group = new THREE.Group(); group.name = 'village'; cityGroup.add(group);
   const st = {ready:false, buildings:0, tris:0, tiles:0, ms:0};
@@ -2513,16 +2541,16 @@ const CITY3D = (()=>{
     try { const r = await fetch('gis/city.bin'); if (!r.ok) throw new Error(r.status); build(await r.arrayBuffer()); }
     catch(e){ console.warn('village buildings', e); }
   }
-  return {load, st, group, material};
+  return {load, st, group, material, uNight};
 })();
 /* ================= THE VILLAGE'S TREES: 22 000 trees measured from the air =================
    gis/trees.bin, made offline: canopy height = ČÚZK surface model DMP OK (0.5 m) − today's ground, buildings and power lines
    masked, kept where the orthophoto is green or in crown shade; each local top (window growing with the height) is a tree,
    its crown radius from 16 rays, its summer colour the orthophoto's; dark, narrow, tall crowns and the needle-leaved forest
    of OpenStreetMap are conifers. Inside the plot nothing: the garden has its own trees.
-   Drawn as camera-facing crowns in one draw call, and within 110 m of the camera as 3D crowns with trunks that cast shadows. */
+   Drawn as camera-facing crowns in one draw call, and near the camera (70–150 m by quality) as 3D crowns with trunks that cast shadows. */
 const VTREES = (()=>{
-  const NEAR = 110, MAXN = 4000;
+  const MAXN = 6000; let NEAR = 110;
   const group = new THREE.Group(); group.name = 'village-trees'; cityGroup.add(group);
   const st = {ready:false, n:0, near:0, ms:0};
   let T = null, far = null, U = null, nearC = null, nearK = null, trunks = null, cellIdx = null, season = null, last = new THREE.Vector3(1e9, 0, 0), lastSeason = null, lastSnow = -1;
@@ -2530,7 +2558,7 @@ const VTREES = (()=>{
   // summer colour from the photo; the other seasons move it the way the garden's trees go
   function seasonCol(i, out){
     const r = T.col[i*3]/255, g = T.col[i*3+1]/255, b = T.col[i*3+2]/255, h = T.hash[i], se = ui.season;
-    out.setRGB(r, g, b, THREE.SRGBColorSpace).multiplyScalar(1.12);
+    out.setRGB(r, g, b, THREE.SRGBColorSpace).multiplyScalar(1.5);
     if (T.con[i]) return out;
     if (se === 'spring') out.lerp(_c.setRGB(.42, .62, .22, THREE.SRGBColorSpace), .45);
     else if (se === 'autumn') out.lerp(_c.setHex([0xc0852c,0xa5602a,0xcfa23e,0x7d7d33,0xb4512b,0x9a7a2e][h % 6], THREE.SRGBColorSpace), .25 + (h >> 3)%5*.12);
@@ -2589,9 +2617,9 @@ const VTREES = (()=>{
           float z = sqrt(max(0., 1. - min(1., dot(q, q))));
           vec3 nw = normalize(vR*q.x + vU*q.y + vV*z*.9 + vec3(0., .25, 0.));
           vec3 env = nw.y > 0. ? mix(uEnvHor, uEnvTop, nw.y) : mix(uEnvHor, uEnvGnd, -nw.y);
-          vec3 base = vCol*(.72 + .5*leaf);
+          vec3 base = vCol*(.8 + .45*leaf);
           base = mix(base, vec3(.92), smoothstep(.55, .9, nw.y)*uSnow*(bare ? .5 : 1.));
-          float occ = .55 + .45*smoothstep(-1., .6, q.y);                                     // the inside and the underside of a crown are darker
+          float occ = .65 + .35*smoothstep(-1., .6, q.y);                                     // the inside and the underside of a crown are darker
           vec3 c = base*occ*((uSun*max(dot(nw, uSunDir), 0.) + mix(uGround, uSky, nw.y*.5 + .5))*.3183 + env*.8);
           gl_FragColor = vec4(mix(c, uFog, smoothstep(uFogNear, uFogFar, vDepth)), 1.);
           #include <tonemapping_fragment>
@@ -2635,24 +2663,29 @@ const VTREES = (()=>{
     last.set(1e9, 0, 0);                                                                // and the near ones again
   }
   function fillNear(c){
-    const bare = ui.season === 'winter'; let nc = 0, nk = 0, nt = 0;
+    const bare = ui.season === 'winter', cap = Math.min(MAXN, Q().vtMax || 4000); let nc = 0, nk = 0, nt = 0;
     const R = NEAR, cx0 = Math.floor((c.x - R)/50), cx1 = Math.floor((c.x + R)/50), cz0 = Math.floor((c.z - R)/50), cz1 = Math.floor((c.z + R)/50);
-    for (let cx=cx0;cx<=cx1;cx++) for (let cz=cz0;cz<=cz1;cz++){ const L = cellIdx.get(cx + ',' + cz); if (!L) continue;
-      for (const i of L){ const x = T.x[i], z = T.z[i]; if (Math.hypot(x - c.x, z - c.z) >= R) continue; if (nt >= MAXN) break;
+    let L = [];
+    for (let cx=cx0;cx<=cx1;cx++) for (let cz=cz0;cz<=cz1;cz++){ const C = cellIdx.get(cx + ',' + cz); if (!C) continue;
+      for (const i of C){ const d = Math.hypot(T.x[i] - c.x, T.z[i] - c.z); if (d < R) L.push([d, i]); } }
+    let r3 = R;                                                   // too many for the cap: the nearest ones in 3D, the hand-over circle shrinks to match
+    if (L.length > cap){ L.sort((a, b)=>a[0] - b[0]); r3 = (L[cap-1][0] + L[cap][0])/2; L = L.slice(0, cap); }
+    for (const [, i] of L){ const x = T.x[i], z = T.z[i];
         const h = T.h[i], r = T.r[i], y = T.y[i], con = T.con[i], hs = T.hash[i];
         const ch = con ? h*.85 : Math.min(h - 1.2, Math.max(2*r*.95, h*.55)), cy = y + h - ch/2;
         _d.position.set(x, y, z); _d.rotation.set(0, 0, 0); const tr = .08 + h*.011; _d.scale.set(tr, con ? h*.3 : h - ch*.8, tr); _d.updateMatrix(); trunks.setMatrixAt(nt++, _d.matrix);
         seasonCol(i, _c);
         if (con){ _d.position.set(x, cy, z); _d.rotation.set(0, (hs % 628)/100, 0); _d.scale.set(r, ch/2, r); _d.updateMatrix(); nearK.setMatrixAt(nk, _d.matrix); nearK.setColorAt(nk++, _c); }
         else { const k = bare ? .62 : 1; _d.position.set(x, cy + (bare ? ch*.1 : 0), z); _d.rotation.set(0, (hs % 628)/100, 0); _d.scale.set(r*k, ch/2*k, r*k); _d.updateMatrix();
-          nearC.setMatrixAt(nc, _d.matrix); nearC.setColorAt(nc++, _c); } } }
+          nearC.setMatrixAt(nc, _d.matrix); nearC.setColorAt(nc++, _c); } }
     nearC.count = nc; nearK.count = nk; trunks.count = nt; st.near = nt;
     for (const im of [nearC, nearK, trunks]){ im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
-    U.uNearC.value.set(c.x, 0, c.z); last.copy(c); shadowDirty = true;
+    U.uNearC.value.set(c.x, 0, c.z); U.uNear.value = r3; last.copy(c); shadowDirty = true;
   }
   function update(){
     if (!st.ready || !cityGroup.visible) return;
     if (ui.season !== season) recolour();
+    const qn = Q().vtNear || 110; if (qn !== NEAR){ NEAR = qn; last.set(1e9, 0, 0); }
     const c = camera.isPerspectiveCamera ? camera.position : (typeof ocontrols !== 'undefined' ? ocontrols.target : camera.position);
     // near trees only where they are close enough to need them: a view from far above keeps the cards alone
     const hgt = camera.isPerspectiveCamera ? c.y - groundY(c.x, c.z) : 1e9, want = hgt < 160;
@@ -4213,7 +4246,7 @@ const GIS = (()=>{
   const GY = -0.215;                                              // the garden's surrounding ground (see buildCity)
   const gY = (x, y)=>groundY(x, y);                               // the ground at a point (TERRAIN)
   const KEY = STORE_KEY + '-gis2';                               // v2: orthophoto on and trees off by default
-  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, lp:false, ls:true, lh:false, open:{}},
+  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, lp:false, ls:true, lh:false, open:{}},
     (()=>{ try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch(e){ return {}; } })());
   const save = ()=>{ try { localStorage.setItem(KEY, JSON.stringify(st)); } catch(e){} };
   const byK = Object.fromEntries(CAT.map(c=>[c.k, c]));
@@ -4253,7 +4286,7 @@ const GIS = (()=>{
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy()); tex.needsUpdate = true;
     const ti = TORD.indexOf(t), ci = CAT.indexOf(c);
     const m = isBase
-      ? new THREE.MeshStandardMaterial({map:tex, roughness:1, metalness:0, side:THREE.DoubleSide, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-6})
+      ? groundDetail(new THREE.MeshStandardMaterial({map:tex, roughness:1, metalness:0, side:THREE.DoubleSide, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-2, polygonOffsetUnits:-6}))
       : new THREE.MeshBasicMaterial({map:tex, transparent:true, depthWrite:false, side:THREE.DoubleSide, toneMapped:false, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-12});
     if (TERRAIN.ok) TERRAIN.mapUV(tex, TIER[t]);                   // draped on the terrain: the square's own part of the shared ground mesh
     const mesh = new THREE.Mesh(TERRAIN.ok ? TERRAIN.geo(TERRAIN.levelOf(TIER[t])) : quadOf(t), m);
@@ -4441,36 +4474,17 @@ const GIS = (()=>{
       list.forEach((it, i)=>{ dummy.position.set(it[1], gY(it[1], it[2]), it[2]); dummy.rotation.set(0, it[7], 0); dummy.scale.set(it[3], it[4], it[5]); dummy.updateMatrix(); im.setMatrixAt(i, dummy.matrix); im.setColorAt(i, col.setHex(it[6])); });
       im.castShadow = im.receiveShadow = true; furnG.add(im); }
   }
-  let treeCrowns = null, treeSeason = null;
-  function buildTrees(){
-    const T = V.trees, n = T.length;
-    const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(.6, 1, 1, 6).translate(0, .5, 0), new THREE.MeshStandardMaterial({color:0x5a4a3c, roughness:.95}), n);
-    const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshStandardMaterial({roughness:.9, flatShading:true}), n);
-    T.forEach(([x, y, h, r], i)=>{ const tr = .08 + h*.012, th = Math.max(1.2, h*.45);
-      dummy.position.set(x, gY(x, y), y); dummy.rotation.set(0, 0, 0); dummy.scale.set(tr, th, tr); dummy.updateMatrix(); trunk.setMatrixAt(i, dummy.matrix); });
-    trunk.castShadow = crown.castShadow = true; trunk.receiveShadow = crown.receiveShadow = true;
-    treeG.add(trunk, crown); treeCrowns = crown; colourTrees();
-  }
-  function colourTrees(){
-    if (!treeCrowns || treeSeason === ui.season) return; treeSeason = ui.season;
-    const T = V.trees, se = ui.season, bare = se === 'winter';
-    const pal = {spring:[0x7fa84a,0x8db955,0x6e9a40], summer:[0x4f7a35,0x5d8a3c,0x41682c,0x6b8f3e], autumn:[0xb8822e,0x9a6a2a,0xc29a3a,0x6e7a32,0xa1532a], winter:[0x6a6257,0x5f584e,0x72685a,0x3f5a3a]}[se] || [0x5d8a3c];
-    T.forEach(([x, y, h, r], i)=>{ const s = hashStr(x.toFixed(1) + y.toFixed(1)), k = bare ? .55 : 1;
-      dummy.position.set(x, gY(x, y) + h*.6, y); dummy.rotation.set(0, (s%628)/100, 0); dummy.scale.set(r*k, Math.max(1, h*.42)*(bare ? .8 : 1), r*k); dummy.updateMatrix();
-      treeCrowns.setMatrixAt(i, dummy.matrix); treeCrowns.setColorAt(i, col.setHex(pal[s % pal.length])); });
-    treeCrowns.instanceMatrix.needsUpdate = true; if (treeCrowns.instanceColor) treeCrowns.instanceColor.needsUpdate = true;
-    shadowDirty = true;
-  }
   let built = false;
   function build3D(){ if (built || !V) return; built = true; buildLamps(); buildFurniture(); apply3D(); shadowDirty = true; }
-  function apply3D(){ if (st.trees && built && !treeCrowns) buildTrees();   // the trees are only built once someone turns them on
-    lampG.visible = st.lamps; furnG.visible = st.furn; treeG.visible = st.trees; shadowDirty = true; }
+  function apply3D(){                                            // the village-wide trees (VTREES) took over from the 378 found here around the plot
+    lampG.visible = st.lamps; furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; shadowDirty = true; }
   let nightK = -1, sunSig = '', ovLight = 1;
   function updateNight(){
     const sig = sunUI.day + '|' + sunUI.time; if (sig === sunSig) return; sunSig = sig;
     const alt = sunPosition(sunDate()).alt, k = THREE.MathUtils.clamp((-alt + 1)/6, 0, 1); if (Math.abs(k - nightK) < .01) return; nightK = k;
     lampMat.na.emissiveIntensity = lampMat.led.emissiveIntensity = 3.2*k; poolMat.na.opacity = .95*k; poolMat.led.opacity = .7*k; poolMat.na.visible = poolMat.led.visible = k > .01;
     ovLight = 1 - .5*k; for (const m of meshes.values()) if (!m.userData.base) m.material.color.setScalar(ovLight);
+    CITY3D.uNight.value = k;
   }
 
   /* ---------- labels: parcel numbers, street names, house numbers, the identified point ---------- */
@@ -4636,7 +4650,7 @@ const GIS = (()=>{
         if (on) h += `<div class="row gis-sub"><label for="op-${c.k}">Opacity</label><input id="op-${c.k}" type="range" min="0.1" max="1" step="0.05" value="${st.on[c.k]}" data-op="${c.k}">${c.leg ? `<button class="btn gis-legb" data-leg="${c.k}" aria-expanded="false">Legend</button>` : ''}</div>${c.k === 'up25' || c.k === 'up21' ? `<p class="note">${ZONE_CODES}</p>` : ''}<div class="gis-leg" id="leg-${c.k}" hidden></div>`;
         h += `</div>`; }
       h += `</details>`; }
-    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['trees',`Trees found in the surface model (${V?.trees.length ?? '…'})`],
+    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],
       ['ls','Street names'],['lp','Parcel numbers'],['lh','House numbers']].map(([k, t])=>`<label class="check"><input type="checkbox" data-g3="${k}"${st[k] ? ' checked' : ''}> ${t}</label>`).join('');
     h += `<p class="note">Sources: village map portal Chýně (GisOnline.cz, © TopGis, © Obec Chýně), © ČÚZK (cadastre, RÚIAN, DTM, orthophotos, DMR5G, DMP OK), © CENIA (military surveys), flood zones © MŽP/VÚV. Read in December 2026; the portal itself is always newer.</p>`;
     el.innerHTML = h; wire();
@@ -4689,7 +4703,7 @@ const GIS = (()=>{
     ['o1953', 'o1953', '1953'], ['vm3', 'vm3', '1870s'], ['vm2', 'vm2', '1840s']].filter(([k])=>!k || byK[k]);
   const QUICK_OV = [['parv', ['parv'], 'Parcels'], ['up25', ['up25'], 'Zoning 2025'], ['util', ['ti_voda','ti_kan','ti_plyn','ti_el','ti_kom','prip'], 'Utilities'],
     ['cont', ['relief','cont'], 'Terrain'], ['vb', ['vb'], 'Easements'], ['bpej_o', ['bpej_o'], 'Soil class']].map(q=>[q[0], q[1].filter(k=>byK[k]), q[2]]).filter(q=>q[1].length);
-  const QUICK_3D = [['lamps', 'Street lights'], ['trees', 'Trees'], ['furn', 'Benches & bins']];
+  const QUICK_3D = [['lamps', 'Street lights'], ['vt', 'Trees'], ['furn', 'Benches & bins']];
   const lb = document.createElement('button'); lb.id = 'gislayers'; lb.className = 'gis-lbtn'; lb.type = 'button'; lb.setAttribute('aria-haspopup', 'dialog'); lb.setAttribute('aria-expanded', 'false'); lb.title = 'Map layers';
   lb.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5Z"/><path d="m2.5 12 9.5 5 9.5-5"/><path d="m2.5 16 9.5 5 9.5-5"/></svg><span>Layers</span>`;
   const lp = document.createElement('div'); lp.id = 'gislpop'; lp.className = 'gis-lpop'; lp.hidden = true; lp.setAttribute('role', 'dialog'); lp.setAttribute('aria-label', 'Map layers');
@@ -4723,7 +4737,7 @@ const GIS = (()=>{
   function tick(now){
     flyStep(now); pumpUploads(now);
     if (now - lastT < 200) return; lastT = now;
-    applyTop(); ensureTiers(); syncCityGround(); updateNight(); if (built) colourTrees();
+    applyTop(); ensureTiers(); syncCityGround(); updateNight();
     if (ui.edit !== lastEdit){ lastEdit = ui.edit; syncEdit(); }
   }
 
@@ -5395,9 +5409,9 @@ new ResizeObserver(syncBar).observe(barEl); addEventListener('resize', syncBar);
 
 /* ================= HIGH-FIDELITY RENDERING ================= */
 const QUALITY = {
-  standard:{shadow:2048, ao:false, bloom:false, smaa:false, grass:16, leaves:.45, reflect:false, tx:false, pr:1.5},
-  high:    {shadow:4096, ao:true,  bloom:false, smaa:true,  grass:34, leaves:.85, reflect:true,  tx:false, pebbles:true, pr:1.5},
-  ultra:   {shadow:4096, ao:true,  bloom:true,  smaa:true,  grass:52, leaves:1.25,reflect:true,  tx:true,  pebbles:true, pr:2}
+  standard:{shadow:2048, ao:false, bloom:false, smaa:false, grass:16, leaves:.45, reflect:false, tx:false, pr:1.5, vtNear:70, vtMax:1500},
+  high:    {shadow:4096, ao:true,  bloom:false, smaa:true,  grass:34, leaves:.85, reflect:true,  tx:false, pebbles:true, pr:1.5, vtNear:110, vtMax:4000},
+  ultra:   {shadow:4096, ao:true,  bloom:true,  smaa:true,  grass:52, leaves:1.25,reflect:true,  tx:true,  pebbles:true, pr:2, vtNear:150, vtMax:6000}   // vt: the village trees drawn in 3D within vtNear m
 };
 let qName = (()=>{ try { const q = localStorage.getItem(STORE_KEY+'-quality'); if (QUALITY[q]) return q; } catch(e){}
   return (matchMedia('(pointer: coarse)').matches || Math.min(innerWidth,innerHeight) < 700) ? 'standard' : 'high'; })();

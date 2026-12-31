@@ -2443,7 +2443,7 @@ const cityGroup = new THREE.Group(); scene.add(cityGroup);
    roof were left out by their colour in the orthophoto, the blurred edge band was replaced by local plane fits. Roof colours
    are the orthophoto's. Beyond the surface model (2 km) the heights come from the storey count. K-134 and its 120 copies are
    left out: the houses above draw them. The walls follow the roof edge (gable ends), with a window every 4.5 m per 3 m storey.
-   Drawn as one merged mesh per 400 m tile, culled by the view. */
+   Drawn as one merged mesh per 600 m tile, culled by the view. */
 const CITY3D = (()=>{
   const WALLS = {                                                 // plaster colours by kind of building (sRGB)
     0:[0xeae6dc,0xe4dccb,0xd9d3c6,0xf1ede4,0xcfc8b8], 1:[0xf4f3f0,0xf2efe8,0xeeeeeb,0xe6e5e1,0xdcdbd7,0xf3f1ec,0xebe8e2,0xece4d2,0xf0e6cf,0xe8dcc0,0xe6d2b0,0xcfd2cc,0xc9c7c2,0xf1ede4],   // mostly white and light grey, some cream and ochre
@@ -2482,7 +2482,7 @@ const CITY3D = (()=>{
     for (const h of H){
       const nv = h.no + h.ni + h.np, px = i=>X[vo+i]/10, pz = i=>Y[vo+i]/10, pr = i=>Z[vo+i]/100;
       let cx = 0, cz = 0; for (let i=0;i<h.no;i++){ cx += px(i); cz += pz(i); } cx /= h.no; cz /= h.no;
-      const key = Math.floor(cx/400) + ',' + Math.floor(cz/400);
+      const key = Math.floor(cx/600) + ',' + Math.floor(cz/600);
       if (!tiles.has(key)) tiles.set(key, {pos:[], nor:[], col:[], uv:[]});
       const B = tiles.get(key), put = (x, y, z, n, c, u, v)=>{ B.pos.push(x, y, z); B.nor.push(n[0], n[1], n[2]); B.col.push(c.r, c.g, c.b); B.uv.push(u, v); };
       const yg = groundY(cx, cz); let yb = 1e9; for (let i=0;i<h.no;i++) yb = Math.min(yb, groundY(px(i), pz(i))); yb -= .3;
@@ -3732,6 +3732,16 @@ function buildBatches(){
     im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true; im.computeBoundingSphere();
     finish(im, list[0], list, rule); }
   batches.on = true; batches.dirty = false; batches.built++; batches.ms = performance.now() - t0;
+}
+// the scattered pebbles (up to 700 000 triangles) are smaller than a pixel from beyond ~70 m: there they are not drawn at all
+let stonesFar = false, stonesSig = '';
+function stonesLOD(){
+  const c = camera.isPerspectiveCamera ? camera.position : null;
+  const d = c ? Math.hypot(Math.max(-26 - c.x, 0, c.x - 22), Math.max(-2.5 - c.z, 0, c.z - 15), Math.max(0, c.y - 4)) : (ortho.top - ortho.bottom)/ortho.zoom;
+  const far = stonesFar ? d > 62 : d > 72, sig = far + '|' + batches.built;
+  if (sig === stonesSig) return; stonesFar = far; stonesSig = sig;
+  scene.traverse(m=>{ if (m.isInstancedMesh && m.material && m.material.userData && m.material.userData.part === 'Stones') m.geometry.setDrawRange(0, far ? 0 : Infinity); });
+  shadowDirty = true;
 }
 function updateBatches(){ // once a frame, before drawing
   if (ui.edit || drag){ if (batches.on) batchesOff(); return; }
@@ -6992,7 +7002,7 @@ function loop(now){
   const moving = trackMotion(now);
   if (envDirty && now-lastEnv > 250) updateEnv();
   if (!photo && Q().reflect && (reflFace >= 0 || (reflDirty && now-lastRefl > (moving ? 1500 : 600)))) stepReflections();
-  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); }
+  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); stonesLOD(); }
   GIS.tick(now); XMAS.tick(now);
   renderFrame();
   if (photo && now-photoStatusT > 250){ photoStatusT = now;

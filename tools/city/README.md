@@ -9,6 +9,7 @@ Offline steps that make the files the app loads for everything beyond the garden
 | `gis/trees.bin` | 22,437 trees within 2 km: position, height, crown radius, colour, conifer flag | DMP OK − ground (canopy height), orthophoto |
 | `gis/r/landuse_in.png`, `landuse_out.png` | land-use maps for the terrain (±1 km at 1 m, ±4 km at 4 m) | OpenStreetMap |
 | `gis/r/ortho_y.jpg`, `ortho_z.jpg` | the orthophoto for ±2 km and ±4 km | ČÚZK orthophoto WMS |
+| `gis/extras.json` | 53 ponds and pools, 39 power-line runs (501 towers and poles) within ±4 km | OpenStreetMap |
 
 Data © OpenStreetMap contributors (ODbL 1.0); ČÚZK (geoportal.cuzk.cz), CC BY 4.0. Google Maps / Google 3D tiles were not used:
 their terms do not allow extracting buildings or heights, and they need an API key.
@@ -36,6 +37,7 @@ python3 $W/export_city.py                     # -> gis/city.bin
 python3 $W/trees.py                           # -> gis/trees.bin
 python3 $W/landuse.py                         # -> gis/r/landuse_in.png, landuse_out.png
 python3 $W/prep.py wide                       # -> gis/r/ortho_y.jpg, ortho_z.jpg
+python3 $W/extras.py                          # -> gis/extras.json (water areas, power lines)
 ```
 
 `prep.py lists` prints the exact tile sizes; the ČÚZK ImageServer answers small tiles (250–500 px) in seconds and large ones in minutes.

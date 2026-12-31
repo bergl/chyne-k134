@@ -2683,7 +2683,7 @@ const VTREES = (()=>{
     U.uNearC.value.set(c.x, 0, c.z); U.uNear.value = r3; last.copy(c); shadowDirty = true;
   }
   function update(){
-    if (!st.ready || !cityGroup.visible) return;
+    if (!st.ready || !cityGroup.visible || !group.visible) return;
     if (ui.season !== season) recolour();
     const qn = Q().vtNear || 110; if (qn !== NEAR){ NEAR = qn; last.set(1e9, 0, 0); }
     const c = camera.isPerspectiveCamera ? camera.position : (typeof ocontrols !== 'undefined' ? ocontrols.target : camera.position);
@@ -2702,6 +2702,76 @@ const VTREES = (()=>{
     catch(e){ console.warn('village trees', e); }
   }
   return {load, update, st, group};
+})();
+/* ================= PONDS AND POWER LINES =================
+   gis/extras.json from OpenStreetMap: the water areas (ponds, reservoirs, basins, pools; the plot's own pool is the garden's)
+   as surfaces at the water level the terrain shows there, and the power lines: their vertices are the towers and poles.
+   110 kV: lattice towers 30 m with three cross-arms and an earth wire; 22 kV: 12 m poles with a cross-arm. The wires hang
+   between them as catenaries (sag ≈ 2.8 % / 1.8 % of the span). */
+const VEXTRA = (()=>{
+  const group = new THREE.Group(); group.name = 'village-extras'; cityGroup.add(group);
+  const st = {ready:false, water:0, supports:0, spans:0};
+  const V2 = (x, y)=>new THREE.Vector2(x, y);
+  function water(list){
+    const m = new THREE.MeshStandardMaterial({color:0x3b555d, roughness:.12, metalness:0, envMapIntensity:1.3,          // calm: the sky in it, a little blurred
+      polygonOffset:true, polygonOffsetFactor:-1, polygonOffsetUnits:-4});
+    const geos = [];
+    for (const w of list){
+      const shape = new THREE.Shape(w.o.map(([x, z])=>V2(x, -z))); for (const h of w.h) shape.holes.push(new THREE.Path(h.map(([x, z])=>V2(x, -z))));
+      let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, bmin = 1e9; for (const [x, z] of w.o){ x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); bmin = Math.min(bmin, groundY(x, z)); }
+      const ins = [], s = Math.max(1, Math.sqrt((x1 - x0)*(z1 - z0))/12);
+      for (let x=x0+s/2;x<x1;x+=s) for (let z=z0+s/2;z<z1;z+=s) if (pip([x, z], w.o)) ins.push(groundY(x, z));
+      ins.sort((a, b)=>a - b);
+      let lv = ins.length ? ins[Math.floor(ins.length*.85)] + .06 : bmin + .1;
+      if (w.k === 'pool') lv = Math.max(...w.o.map(([x, z])=>groundY(x, z))) + .05; else lv = Math.min(lv, bmin + .6);
+      const g = new THREE.ShapeGeometry(shape); g.rotateX(-Math.PI/2); g.translate(0, lv, 0);
+      geos.push(g); st.water++; }
+    if (!geos.length) return;
+    const mesh = new THREE.Mesh(mergeGeometries(geos), m); mesh.receiveShadow = true; mesh.name = 'ponds'; group.add(mesh);
+  }
+  // a thin steel beam from a to b
+  const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _m = new THREE.Matrix4(), _s = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+  function beam(list, a, b, w){ _a.fromArray(a); _b.fromArray(b); const d = _b.clone().sub(_a), L = d.length(); if (L < .01) return;
+    _q.setFromUnitVectors(UP, d.divideScalar(L)); _m.compose(_a.clone().add(_b).multiplyScalar(.5), _q, _s.set(w, L, w));
+    list.push(new THREE.BoxGeometry(1, 1, 1).applyMatrix4(_m)); }
+  // tower and pole shapes, local frame: x along the cross-arms, z along the line, y up from the ground
+  function tower110(){ const L = [], leg = (sx, sz, y)=>{ const k = y/30, w = 3 - 2.25*k; return [sx*w, y, sz*w]; };
+    for (const [sx, sz] of [[1,1],[1,-1],[-1,1],[-1,-1]]) beam(L, leg(sx, sz, -.5), leg(sx, sz, 30), .22);
+    for (const [y0, y1] of [[0, 10], [10, 20], [20, 30]]) for (const f of [0, 1, 2, 3]){
+      const c = [[1,1],[1,-1],[-1,-1],[-1,1]], A = c[f], B = c[(f+1)%4];
+      beam(L, leg(A[0], A[1], y0), leg(B[0], B[1], y1), .1); beam(L, leg(B[0], B[1], y0), leg(A[0], A[1], y1), .1); }
+    for (const [y, a] of [[20, 5], [24.5, 6], [29, 5]]) for (const sx of [1, -1]){
+      beam(L, leg(sx, 1, y), [sx*a, y + .6, 0], .12); beam(L, leg(sx, -1, y), [sx*a, y + .6, 0], .12);
+      beam(L, leg(sx, 1, y + 1.4), [sx*a, y + .6, 0], .08); beam(L, leg(sx, -1, y + 1.4), [sx*a, y + .6, 0], .08); }
+    for (const [sx, sz] of [[1,1],[1,-1],[-1,1],[-1,-1]]) beam(L, leg(sx, sz, 30), [0, 34, 0], .12);
+    return mergeGeometries(L); }
+  function pole22(){ const g = new THREE.CylinderGeometry(.13, .2, 12.5, 7).translate(0, 6, 0), arm = new THREE.BoxGeometry(2.6, .12, .12).translate(0, 11.2, 0);
+    g.deleteAttribute('uv'); arm.deleteAttribute('uv'); return mergeGeometries([g.toNonIndexed(), arm.toNonIndexed()]); }
+  const ATT = {110:[[-5, 17.5], [5, 17.5], [-6, 22], [6, 22], [-5, 26.5], [5, 26.5], [0, 34]], 22:[[-1.15, 11.25], [1.15, 11.25], [0, 12.6]]};
+  function power(runs){
+    const t110 = tower110(), p22 = pole22(); t110.deleteAttribute('uv');
+    const seen = new Map(), towers = [], poles = [], wires = [];
+    for (const r of runs){ const hv = r.kv >= 100, P = r.p, att = hv ? ATT[110].slice(0, r.c >= 6 ? 6 : 3).concat([ATT[110][6]]) : ATT[22];
+      const frames = P.map(([x, z], i)=>{ const a = P[Math.max(0, i-1)], b = P[Math.min(P.length-1, i+1)], dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1;
+        return {x, z, y:groundY(x, z), ax:-dz/L, az:dx/L}; });              // cross-arms square to the line (on the bisector at a turn)
+      for (const f of frames){ const key = (hv ? 'T' : 'P') + Math.round(f.x*2) + ',' + Math.round(f.z*2); if (seen.has(key)) continue; seen.set(key, 1);
+        (hv ? towers : poles).push(new THREE.Matrix4().set(f.ax, 0, -f.az, f.x, 0, 1, 0, f.y, f.az, 0, f.ax, f.z, 0, 0, 0, 1)); }
+      const sag = hv ? .028 : .018;
+      for (let i=0;i+1<frames.length;i++){ const A = frames[i], B = frames[i+1], span = Math.hypot(B.x - A.x, B.z - A.z); if (span < 3) continue; st.spans++;
+        for (const [u, h] of att){ const ax = A.x + A.ax*u, az = A.z + A.az*u, ay = A.y + h - (hv ? 2.4 : .25), bx = B.x + B.ax*u, bz = B.z + B.az*u, by = B.y + h - (hv ? 2.4 : .25);
+          const n = Math.max(4, Math.min(16, Math.round(span/20))); let px = ax, py = ay, pz = az;
+          for (let k=1;k<=n;k++){ const t = k/n, x = ax + (bx - ax)*t, z = az + (bz - az)*t, y = ay + (by - ay)*t - 4*sag*span*t*(1 - t); wires.push(px, py, pz, x, y, z); px = x; py = y; pz = z; } } } }
+    const steel = new THREE.MeshStandardMaterial({color:0x8d9499, roughness:.6, metalness:.5}), conc = new THREE.MeshStandardMaterial({color:0x9c9a94, roughness:.9});
+    for (const [geo, list, m] of [[t110, towers, steel], [p22, poles, conc]]){ if (!list.length) continue;
+      const im = new THREE.InstancedMesh(geo, m, list.length); list.forEach((M, i)=>im.setMatrixAt(i, M)); im.receiveShadow = true; im.computeBoundingSphere(); group.add(im); }   // no shadows: the nearest tower stands 1 km from the plot
+    const wg = new THREE.BufferGeometry(); wg.setAttribute('position', new THREE.Float32BufferAttribute(wires, 3));
+    const wl = new THREE.LineSegments(wg, new THREE.LineBasicMaterial({color:0x2e3134, fog:true})); wl.name = 'wires'; group.add(wl);
+    st.supports = towers.length + poles.length; }
+  async function load(){
+    try { const r = await fetch('gis/extras.json'); if (!r.ok) throw new Error(r.status); const d = await r.json(); water(d.water || []); power(d.power || []); st.ready = true; shadowDirty = reflDirty = true; }
+    catch(e){ console.warn('ponds and power lines', e); }
+  }
+  return {load, st, group};
 })();
 
 /* ---------- neighbouring houses: levels of detail, impostors and quadtree occlusion culling ----------
@@ -6954,7 +7024,7 @@ mat.lawn.color.setHex(SEASON[ui.season].lawn); setSeason(ui.season, true);
 if (!ownSince) applyCam(DEFAULT_CAM);
 initDone = true;
 document.getElementById('app').classList.remove('booting');
-setTimeout(()=>CITY3D.load().then(()=>VTREES.load()), 30);     // the village and its trees come in right after the first frames
+setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
 
 /* ---------- start-up ----------
    Compiling shaders is the slowest part of loading. Every program the first frame needs is created up front and

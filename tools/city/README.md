@@ -10,6 +10,15 @@ Offline steps that make the files the app loads for everything beyond the garden
 | `gis/r/landuse_in.png`, `landuse_out.png` | land-use maps for the terrain (±1 km at 1 m, ±4 km at 4 m) | OpenStreetMap |
 | `gis/r/ortho_y.jpg`, `ortho_z.jpg` | the orthophoto for ±2 km and ±4 km | ČÚZK orthophoto WMS |
 | `gis/extras.json` | 53 ponds and pools, 39 power-line runs (501 towers and poles) within ±4 km | OpenStreetMap |
+| `gis/streets.json` | every road, path, track and railway with class, surface, width, kerbs, sidewalks and markings; zebra crossings; car parks | OpenStreetMap |
+| `gis/fences.json` | fences, walls and hedges round the gardens, with their kind and height | ČÚZK cadastral parcels, DMP OK, orthophoto |
+| `gis/cars.json` | 1,705 parked cars (position, heading, size, colour) | orthophoto 0.5 m, cadastral parking bays, OpenStreetMap |
+| `gis/solar.json` | 309 photovoltaic fields on the roofs (7,450 m²) | orthophoto, DMP OK |
+| `gis/shrubs.json` | 8,707 garden shrubs 0.7–2.8 m | DMP OK − ground, orthophoto |
+| `gis/lamps.json` | 1,566 street lights (217 from the village passport, the rest placed along the built-up streets) | village passport, `streets.json` |
+| `gis/r/ground_aux.png` | ±1 km at 2 m: contact shade at the foot of walls (R), farmland (G), garden lawns (B) | OpenStreetMap, orthophoto |
+| `gis/horizon.json` | the skyline 4.2–32 km round, 1024 directions, seen from 10, 90 and 450 m | ČÚZK DMR 5G 100 m, orthophoto 50 m |
+| `gis/leisure.json` | 44 sports pitches (sport, surface, rectangle), 28 playgrounds with equipment spots, tennis fences | OpenStreetMap |
 
 Data © OpenStreetMap contributors (ODbL 1.0); ČÚZK (geoportal.cuzk.cz), CC BY 4.0. Google Maps / Google 3D tiles were not used:
 their terms do not allow extracting buildings or heights, and they need an API key.
@@ -39,6 +48,20 @@ python3 $W/landuse.py                         # -> gis/r/landuse_in.png, landuse
 python3 $W/prep.py wide                       # -> gis/r/ortho_y.jpg, ortho_z.jpg
 python3 $W/extras.py                          # -> gis/extras.json (water areas, power lines)
 python3 $W/pack.py                            # gis/{terrain,city,trees}.bin -> .json the page loads (gzip + base64)
+# the village's details (2027 passes)
+python3 $W/streets.py                         # -> gis/streets.json
+python3 $W/fetch_parcels.py                   # cadastral parcels round the village: raw/cp/*.xml
+python3 $W/fences.py                          # -> gis/fences.json
+python3 $W/cars.py                            # -> gis/cars.json (needs gis/streets.json)
+python3 $W/solar.py                           # -> gis/solar.json
+python3 $W/shrubs.py                          # -> gis/shrubs.json
+python3 $W/lamps.py                           # -> gis/lamps.json (needs gis/streets.json and gis/vec.json)
+python3 $W/groundaux.py                       # -> gis/r/ground_aux.png
+python3 $W/horizon.py lists                   # -> tiles_wide.txt: 4 × 4 tiles of 16 km round C5
+python3 $W/fetch_tiles.py dmr5g 100 160 raw/wide tiles_wide.txt 4
+curl -o raw/wide/ortho_wide.jpg "<ČÚZK orthophoto WMS GetMap, BBOX C5 ± 32 km, 1280 × 1280>"
+python3 $W/horizon.py                         # -> gis/horizon.json
+python3 $W/leisure.py                         # -> gis/leisure.json
 ```
 
 `prep.py lists` prints the exact tile sizes; the ČÚZK ImageServer answers small tiles (250–500 px) in seconds and large ones in minutes.
@@ -58,6 +81,22 @@ Coordinates: S-JTSK (EPSG:5514) ↔ plan frame by the affine in `terrain.py` (`A
   toward a neighbour); smaller tops inside a bigger crown dropped; colour = median orthophoto inside 0.6 r; conifers = OSM
   needle-leaved forest or dark, bluish, narrow crowns.
 - **Land use** (`landuse.py`): OSM areas by priority, built-up gardens where buildings stand close together, roads by class width.
+- **Streets** (`streets.py`): OSM ways by class, with surface, width, kerbs and sidewalks in the built-up area, centre and edge
+  lines; the page drapes the ribbons on the terrain and builds kerbs, markings and crossings itself.
+- **Fences** (`fences.py`): yards are parcels with a house; a fence runs where a yard meets another yard, a road or open land,
+  never along a wall. Green and 0.9–3.5 m high in the surface model is a hedge, otherwise solid; nothing seen is a see-through fence.
+- **Cars** (`cars.py`): parking-bay parcels get a car where the paved inside is textured (not plain paving); elsewhere, compact
+  blobs of car size along the streets, in rows aligned with the road. Nothing on sports pitches or playgrounds.
+- **Solar** (`solar.py`): patches clearly darker than the rest of their roof, neutral to bluish, on a plane of the surface model,
+  fairly rectangular and not a strip along the outline; stored as rectangles lifted onto the roof mesh.
+- **Shrubs** (`shrubs.py`): local tops of vegetation 0.7–2.8 m high, green, away from buildings, bigger crowns and hedge lines.
+- **Lamps** (`lamps.py`): the passport's lamps, then one every 30–36 m along the built-up streets, on one side, past the kerb.
+- **Ground helper** (`groundaux.py`): blurred building footprints for contact shade; OSM farmland and open, not green, not paved
+  land for fields; green inside the built-up area for lawns. The page puts the season on fields and lawns and grows grass near the camera.
+- **Skyline** (`horizon.py`): for each direction the ridge that rises highest over the view from 10, 90 and 450 m (DMR 5G + 20 m
+  where the photo shows forest, earth curvature with refraction), its angle smoothed across directions; the sky shader draws it.
+- **Pitches and playgrounds** (`leisure.py`): the smallest rectangle round each pitch, its sport and surface; tennis club areas
+  split into courts; multi-use areas round other pitches dropped; playground spots 5.5 m apart inside the area.
 
 ## Binary formats (little endian)
 

@@ -1,11 +1,14 @@
 # The skyline beyond the terrain (4.2–32 km): ČÚZK DMR 5G at 100 m (raw/wide/*.tif, fetched with
-#   python3 fetch_tiles.py dmr5g 100 160 raw/wide tiles_wide.txt, 4 × 4 tiles of 16 km round C5) and the orthophoto at 50 m
+#   python3 horizon.py lists; python3 fetch_tiles.py dmr5g 100 160 raw/wide tiles_wide.txt, 4 × 4 tiles of 16 km round C5) and the orthophoto at 50 m
 #   (raw/wide/ortho_wide.jpg, one WMS GetMap of ±32 km) for the forests, which stand 20 m over the ground.
 # For every direction in the plan frame (1024 of them, angle 0 = plan +x, counter-clockwise toward +z) the point that rises
 # highest above the view from 10, 90 and 450 m over the plot, with the earth's curvature and refraction: its height above the plot's ground
 # and its distance, and whether it is forest – the page draws that ridge in the sky, hazier the farther it is.
 #   gis/horizon.json {n, alt0: the plot's ground altitude (m), eyes: [m], h: [[dm over alt0] per eye], d: [[hm]], f: [[forest %]]}
-import json, glob, math, os
+import json, glob, math, os, sys
+if sys.argv[1:] == ['lists']:                           # python3 horizon.py lists -> tiles_wide.txt for fetch_tiles.py
+    E0, N0 = -756647.335, -1044345.051
+    open('tiles_wide.txt', 'w').write(''.join(f"{i} {j} {E0 - 32000 + i*16000} {N0 + 32000 - j*16000}\n" for i in range(4) for j in range(4))); sys.exit()
 import numpy as np
 import tifffile
 from PIL import Image

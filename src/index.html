@@ -2345,18 +2345,39 @@ const TERRAIN = await (async ()=>{
   return {ok:true, ground, toPlan, toS, C5, levelOf, geo, draw, mapUV, NL, half, HZ, stepAt};
 })();
 const groundY = TERRAIN.ground;
-// photo and map grounds seen from close by: a faint grain, fixed to the world, that fades out by 120 m (the pictures are 0.25–4 m a pixel)
+// photo and map grounds seen from close by: a faint grain, fixed to the world, that fades out by 120 m (the pictures are 0.25–4 m a pixel).
+// With gis/r/ground_aux.png (tools/city/groundaux.py, ±1040 m at 2 m): contact shade at the foot of walls, and the season on the land
+// the summer photo shows – fields green with young crops in spring, ripe in summer, ploughed in autumn, bare in winter (beyond 1 km
+// all open land counts as field); lawns and meadows fresher in spring, olive in autumn, dull in winter. Crop rows and furrows close by.
+const GROUND_U = {uAux:{value:null}, uAuxK:{value:TERRAIN.ok ? TERRAIN.HZ/1040 : 1}, uSW:{value:new THREE.Vector4(0, 1, 0, 0)}, uAuxOn:{value:0}};
+new THREE.TextureLoader().load('gis/r/ground_aux.png', t=>{ t.colorSpace = THREE.NoColorSpace; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; GROUND_U.uAux.value = t; GROUND_U.uAuxOn.value = 1; }, undefined, ()=>{});
+function groundSeason(se){ const w = GROUND_U.uSW.value; w.set(se === 'spring' ? 1 : 0, se === 'summer' ? 1 : 0, se === 'autumn' ? 1 : 0, se === 'winter' ? 1 : 0); }
 function groundDetail(m){
   const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
-  m.onBeforeCompile = (sh, r)=>{ if (prev) prev.call(m, sh, r);
-    sh.vertexShader = 'varying vec3 vGdP;\n' + sh.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vGdP = (modelMatrix*vec4(transformed, 1.)).xyz;');
-    sh.fragmentShader = `varying vec3 vGdP;
+  m.onBeforeCompile = (sh, r)=>{ if (prev) prev.call(m, sh, r); Object.assign(sh.uniforms, GROUND_U);
+    sh.vertexShader = 'varying vec3 vGdP;\nvarying vec2 vAuxUv;\nuniform float uAuxK;\n' + sh.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vGdP = (modelMatrix*vec4(transformed, 1.)).xyz; vAuxUv = (uv - .5)*uAuxK + .5;');
+    sh.fragmentShader = `varying vec3 vGdP; varying vec2 vAuxUv; uniform sampler2D uAux; uniform vec4 uSW; uniform float uAuxOn;
       float gdh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }
       float gdn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3. - 2.*f); return mix(mix(gdh(i), gdh(i + vec2(1,0)), f.x), mix(gdh(i + vec2(0,1)), gdh(i + vec2(1,1)), f.x), f.y); }
       ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
       { float dd = distance(cameraPosition, vGdP), fade = 1. - smoothstep(25., 120., dd);
+        vec3 c = diffuseColor.rgb; float lum = dot(c, vec3(.3, .59, .11)), veg = smoothstep(.0, .05, c.g - max(c.r, c.b)*.98);
+        float inA = uAuxOn*step(0., vAuxUv.x)*step(vAuxUv.x, 1.)*step(0., vAuxUv.y)*step(vAuxUv.y, 1.);
+        vec4 ax = inA > .5 ? texture2D(uAux, vAuxUv) : vec4(0., 1., 0., 0.);
+        float field = ax.g, lawnish = max(veg*(1. - field), ax.b);
+        vec2 cell = floor(vGdP.xz/220.); float ang = gdh(cell)*3.1416; vec2 dir = vec2(cos(ang), sin(ang));
+        float rw = abs(fract(dot(vGdP.xz, dir)/.32) - .5)*2., fur = abs(fract(dot(vGdP.xz, dir)/.75) - .5)*2.;
+        float near = 1. - smoothstep(20., 90., dd);
+        vec3 young = vec3(.3, .44, .17)*(.75 + .6*gdn(vGdP.xz*.05)), ripe = c, soil = vec3(.3, .24, .18)*(.8 + .35*gdn(vGdP.xz*.08)), bare = mix(vec3(.4, .36, .28), vec3(.31, .35, .2), gdn(vGdP.xz*.03));
+        vec3 fc = young*uSW.x + ripe*uSW.y + soil*uSW.z + bare*uSW.w;
+        fc *= 1. - near*(uSW.x + uSW.y)*.12*smoothstep(.55, 1., rw) - near*uSW.z*.22*smoothstep(.3, 1., fur);        // crop rows, furrows
+        c = mix(c, fc, field*(1. - veg*(uSW.y + .3))*.85);
+        vec3 lc = c*vec3(.95, 1.12, .9)*uSW.x + c*uSW.y + mix(c, vec3(.42, .4, .22)*(.6 + lum*1.4), .4)*uSW.z + mix(c, vec3(.36, .34, .24)*(.6 + lum*1.2), .5)*uSW.w;
+        c = mix(c, lc, lawnish);
+        c *= 1. - .38*ax.r;                                                                                              // contact shade at the foot of walls
+        diffuseColor.rgb = c;
         if (fade > 0.){ float g = gdn(vGdP.xz*2.7)*.5 + gdn(vGdP.xz*.9)*.3 + gdn(vGdP.xz*8.)*.2; diffuseColor.rgb *= mix(1., .84 + .32*g, fade); } }`); };
-  m.customProgramCacheKey = ()=> (prevKey ? prevKey.call(m) : '') + '|gd';
+  m.customProgramCacheKey = ()=> (prevKey ? prevKey.call(m) : '') + '|gd2';
   m.needsUpdate = true; return m;
 }
 const site = new THREE.Group(); scene.add(site);
@@ -3554,6 +3575,58 @@ const VLAMPS = (()=>{
   }
   function setNight(k){ uNight.value = k; if (pools){ pools.visible = halos.visible = k > .02; } }
   return {load, st, group, uNight, setNight};
+})();
+
+/* ================= GRASS on the village's lawns near the camera =================
+   Tufts of blades on the lawns that gis/r/ground_aux.png marks (green in the photo, inside the built-up area), within 26 m of the
+   camera at street level, in the season's lawn colour, swaying with the wind. Not on the plot (the garden has its own lawn). */
+const VGRASS = (()=>{
+  const group = new THREE.Group(); group.name = 'village-grass'; cityGroup.add(group);
+  const st = {ready:false, n:0}, R = 26, CAP = 9000, uT = {value:0};
+  let mask = null, im = null, last = new THREE.Vector3(1e9, 0, 0), lastSeason = null;
+  const geo = (()=>{ const P = [], C = [];
+    for (let k=0;k<5;k++){ const a = k*1.2566 + .3, ox = Math.cos(a)*.35, oz = Math.sin(a)*.35, w = .07, lx = -Math.sin(a)*w, lz = Math.cos(a)*w, lean = .25;
+      P.push(ox - lx, 0, oz - lz,  ox + lx, 0, oz + lz,  ox*(1 + lean*2), 1, oz*(1 + lean*2)); C.push(.55, .55, .55,  .55, .55, .55,  1.15, 1.15, 1.1); }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.computeVertexNormals();
+    const n = g.attributes.normal; for (let i=0;i<n.count;i++) n.setXYZ(i, 0, 1, 0);      // lit like the lawn below
+    return g; })();
+  const mat = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.95, side:THREE.DoubleSide});
+  mat.onBeforeCompile = sh=>{ sh.uniforms.uT = uT;
+    sh.vertexShader = 'uniform float uT;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      vec4 wp0 = instanceMatrix*vec4(0., 0., 0., 1.); float sway = sin(uT*1.9 + wp0.x*.6 + wp0.z*.4)*.5 + sin(uT*3.3 + wp0.x*1.7)*.2;
+      transformed.x += sway*position.y*.18; transformed.z += sway*position.y*.08;`); };
+  mat.customProgramCacheKey = ()=>'vgrass';
+  const inPlot = (x, z)=>{ let c = false; for (let i=0, j=PLOT.length-1;i<PLOT.length;j=i++){ const [xi, zi] = PLOT[i], [xj, zj] = PLOT[j]; if ((zi > z) !== (zj > z) && x < (xj - xi)*(z - zi)/(zj - zi) + xi) c = !c; } return c; };
+  function lawnAt(x, z){ const [e, n] = TERRAIN.toS(x, z), c = Math.floor((e - (TERRAIN.C5[0] - 1040))/2), r = Math.floor((TERRAIN.C5[1] + 1040 - n)/2);
+    return c < 0 || r < 0 || c >= 1040 || r >= 1040 ? 0 : mask[r*1040 + c]; }
+  const d = new THREE.Object3D(), col = new THREE.Color();
+  function fill(c){
+    last.copy(c); let n = 0; const g0 = .42, x0 = Math.floor((c.x - R)/g0), x1 = Math.ceil((c.x + R)/g0), z0 = Math.floor((c.z - R)/g0), z1 = Math.ceil((c.z + R)/g0);
+    col.setHex(SEASON[ui.season].lawn); lastSeason = ui.season;
+    for (let i=x0;i<=x1 && n < CAP;i++) for (let j=z0;j<=z1 && n < CAP;j++){
+      const h1 = ((i*73856093) ^ (j*19349663)) >>> 0, jx = (h1 % 1000)/1000, jz = ((h1 >> 10) % 1000)/1000, x = (i + jx)*g0, z = (j + jz)*g0, dd = Math.hypot(x - c.x, z - c.z);
+      if (dd > R || lawnAt(x, z) < 128 || inPlot(x, z)) continue;
+      const f = Math.min(1, (R - dd)/(R*.3)), hgt = (.1 + ((h1 >> 20) % 100)/100*.14)*f;
+      d.position.set(x, groundY(x, z) - .01, z); d.rotation.set(0, (h1 % 628)/100, 0); d.scale.set(.32*f, hgt, .32*f); d.updateMatrix(); im.setMatrixAt(n, d.matrix);
+      im.setColorAt(n++, col); }
+    im.count = n; st.n = n; im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  }
+  function update(now){
+    if (!st.ready || !group.visible) return; uT.value = now/1000;
+    const c = camera.isPerspectiveCamera ? camera.position : null;
+    if (!c || c.y - groundY(c.x, c.z) > 30){ if (im.count){ im.count = 0; last.set(1e9, 0, 0); } return; }
+    if (Math.hypot(c.x - last.x, c.z - last.z) > 5 || ui.season !== lastSeason) fill(c);
+  }
+  function load(){
+    if (!TERRAIN.ok) return Promise.resolve();
+    return new Promise(res=>{ const img = new Image(); img.onload = ()=>{ try {
+        const cv = document.createElement('canvas'); cv.width = cv.height = 1040; const g = cv.getContext('2d', {willReadFrequently:true}); g.drawImage(img, 0, 0);
+        const px = g.getImageData(0, 0, 1040, 1040).data; mask = new Uint8Array(1040*1040); for (let i=0;i<mask.length;i++) mask[i] = px[i*4 + 2];
+        im = new THREE.InstancedMesh(geo, mat, CAP); im.count = 0; im.receiveShadow = true; im.castShadow = false; im.frustumCulled = false; im.raycast = ()=>{}; im.setColorAt(0, col.set(0)); group.add(im);
+        st.ready = true; } catch(e){ console.warn('grass', e); } res(); };
+      img.onerror = ()=>res(); img.src = 'gis/r/ground_aux.png'; });
+  }
+  return {load, update, st, group};
 })();
 
 /* ---------- neighbouring houses: levels of detail, impostors and quadtree occlusion culling ----------
@@ -5343,7 +5416,7 @@ const GIS = (()=>{
   let built = false;
   function build3D(){ if (built || !V) return; built = true; buildLamps(); buildFurniture(); apply3D(); shadowDirty = true; }
   function apply3D(){                                            // the village-wide trees (VTREES) took over from the 378 found here around the plot; the village's lights include the passport's
-    lampG.visible = st.lamps && !(st.sl && VLAMPS.st.ready); furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); VFENCES.group.visible = st.fn; VFENCES.update(true); VCARS.group.visible = st.cars; VLAMPS.group.visible = st.sl; shadowDirty = true; }
+    lampG.visible = st.lamps && !(st.sl && VLAMPS.st.ready); furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); VFENCES.group.visible = st.fn; VFENCES.update(true); VCARS.group.visible = st.cars; VLAMPS.group.visible = st.sl; VGRASS.group.visible = st.vt; shadowDirty = true; }
   let nightK = -1, sunSig = '', ovLight = 1;
   function updateNight(){
     const sig = sunUI.day + '|' + sunUI.time; if (sig === sunSig) return; sunSig = sig;
@@ -6015,7 +6088,7 @@ for (const [k,id,f] of GF_CTL){ const el=document.getElementById(id);
 /* ---------- season: one picker for foliage colours and the weather that goes with them ---------- */
 const seasonSel = document.getElementById('seasonSel');
 function applySeason(se){ // foliage, lawn and grass colours
-  ui.season = se;
+  ui.season = se; groundSeason(se);
   mat.lawn.color.setHex(SEASON[ui.season].lawn); for (const o of state.objects) if (o.type==='tree'||o.type==='bed'||o.type==='pond'||(o.type==='wall'&&o.p.mat==='hedge')) rebuildObject(o); refreshSelectionBox(); scheduleGrass(0);
 }
 function setSeason(se, quiet){ // autumn brings falling leaves and the leaf pile, winter snowfall and the snowman (Layers → Falling leaves & snow)
@@ -7803,7 +7876,7 @@ function loop(now){
   const moving = trackMotion(now);
   if (envDirty && now-lastEnv > 250) updateEnv();
   if (!photo && Q().reflect && (reflFace >= 0 || (reflDirty && now-lastRefl > (moving ? 1500 : 600)))) stepReflections();
-  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); VROADS.update(); VFENCES.update(); VCARS.update(now); stonesLOD(); }
+  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); VROADS.update(); VFENCES.update(); VCARS.update(now); VGRASS.update(now); stonesLOD(); }
   GIS.tick(now); XMAS.tick(now);
   renderFrame();
   if (photo && now-photoStatusT > 250){ photoStatusT = now;
@@ -7816,11 +7889,11 @@ buildNeighbours();
 renderBuild(); renderLayers(); syncGardenUI(); applyLayers(); rebuildAll(); updateSun(); setView('aerial'); applyQuality(); pushHistory();
 let savedMode='view'; try{ savedMode = localStorage.getItem(STORE_KEY+'-mode') || 'view'; }catch(e){} ui._lastMode = savedMode; setMode(savedMode);
 autoArmed = true;
-mat.lawn.color.setHex(SEASON[ui.season].lawn); setSeason(ui.season, true);
+groundSeason(ui.season); mat.lawn.color.setHex(SEASON[ui.season].lawn); setSeason(ui.season, true);
 if (!ownSince) applyCam(DEFAULT_CAM);
 initDone = true;
 document.getElementById('app').classList.remove('booting');
-setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()).then(()=>VFENCES.load()).then(()=>VCARS.load()).then(()=>VLAMPS.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
+setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()).then(()=>VFENCES.load()).then(()=>VCARS.load()).then(()=>VLAMPS.load()).then(()=>VGRASS.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
 
 /* ---------- start-up ----------
    Compiling shaders is the slowest part of loading. Every program the first frame needs is created up front and

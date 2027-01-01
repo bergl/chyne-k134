@@ -2723,7 +2723,7 @@ const VTREES = (()=>{
   const MAXN = 6000; let NEAR = 110;
   const group = new THREE.Group(); group.name = 'village-trees'; cityGroup.add(group);
   const st = {ready:false, n:0, near:0, ms:0};
-  let T = null, far = null, U = null, nearC = null, nearK = null, trunks = null, cellIdx = null, season = null, last = new THREE.Vector3(1e9, 0, 0), lastSeason = null, lastSnow = -1;
+  let T = null, far = null, U = null, nearC = null, nearK = null, trunks = null, shrubIM = null, SH = null, cellIdx = null, season = null, last = new THREE.Vector3(1e9, 0, 0), lastSeason = null, lastSnow = -1;
   const SEAS = {spring:0, summer:1, autumn:2, winter:3};
   // summer colour from the photo; the other seasons move it the way the garden's trees go
   function seasonCol(i, out){
@@ -2797,35 +2797,62 @@ const VTREES = (()=>{
           #include <colorspace_fragment>
         }`});
     far = new THREE.Mesh(q, m); far.frustumCulled = false; far.userData.noAO = true; far.name = 'tree-cards'; group.add(far);
-    // --- near: 3D crowns (a slightly lumpy ball, a cone for conifers) and trunks, refilled as the camera moves
-    const ball = mergeVertices(new THREE.IcosahedronGeometry(1, 2)), bp = ball.getAttribute('position');
-    for (let i=0;i<bp.count;i++){ const x = bp.getX(i), y = bp.getY(i), z = bp.getZ(i), k = 1 + .09*Math.sin(x*5.1 + y*3.3) + .07*Math.sin(z*6.3 - x*2.1) + .05*Math.sin(y*9.0 + z*4.0);
-      bp.setXYZ(i, x*k, y*k, z*k); }
-    ball.computeVertexNormals();
-    const cone = new THREE.ConeGeometry(1, 2, 9, 3); cone.computeVertexNormals();
+    // --- near: 3D crowns and trunks, refilled as the camera moves. A crown is a cluster of lumps (three shapes: round, tall, broad
+    //     and uneven), its normals bent toward the crown's outside so it shades as a mass of leaves; conifers are tiered;
+    //     trunks fork into three limbs that reach into the crown (what is seen of a tree in winter)
+    const rng = s=>()=>{ s = (s*16807) % 2147483647; return s/2147483647; };
+    function crownGeo(kind, seed){
+      const R = rng(seed), parts = [], nb = kind === 1 ? 5 : 6;
+      for (let b=0;b<nb;b++){ let cx = 0, cy = 0, cz = 0, sc = .7;
+        if (b){ const a = b/(nb - 1)*6.283 + R()*.8, el = R()*1.3 - .45, rad = kind === 1 ? .34 : kind === 2 ? .56 : .46;
+          cx = Math.cos(a)*rad*Math.cos(el); cz = Math.sin(a)*rad*Math.cos(el); cy = Math.sin(el)*(kind === 1 ? .62 : .42); sc = .4 + R()*.2; }
+        const g = new THREE.IcosahedronGeometry(1, 1), p = g.attributes.position;
+        for (let i=0;i<p.count;i++){ const x = p.getX(i), y = p.getY(i), z = p.getZ(i), k = 1 + .16*Math.sin(x*4.1 + y*3.3 + b) + .1*Math.sin(z*5.3 - x*2.1 + b*2.);
+          p.setXYZ(i, x*k*sc + cx, y*k*sc*(kind === 1 ? 1.15 : .92) + cy, z*k*sc + cz); }
+        parts.push(g.index ? g.toNonIndexed() : g); }
+      const g = mergeGeometries(parts); g.computeBoundingBox(); const bb = g.boundingBox, p = g.attributes.position;
+      const sx = 2/(bb.max.x - bb.min.x), sy = 2/(bb.max.y - bb.min.y), sz = 2/(bb.max.z - bb.min.z), ox = (bb.max.x + bb.min.x)/2, oy = (bb.max.y + bb.min.y)/2, oz = (bb.max.z + bb.min.z)/2;
+      for (let i=0;i<p.count;i++) p.setXYZ(i, (p.getX(i) - ox)*sx, (p.getY(i) - oy)*sy, (p.getZ(i) - oz)*sz);
+      g.computeVertexNormals(); const n = g.attributes.normal, v = new THREE.Vector3(), w = new THREE.Vector3();
+      for (let i=0;i<n.count;i++){ v.set(n.getX(i), n.getY(i), n.getZ(i)); w.set(p.getX(i), p.getY(i)*.8, p.getZ(i)).normalize(); v.lerp(w, .6).normalize(); n.setXYZ(i, v.x, v.y, v.z); }
+      return g; }
+    const crowns = [crownGeo(0, 11), crownGeo(1, 23), crownGeo(2, 37)];
+    const tiers = [], NT = 6; for (let i=0;i<=NT;i++){ const t = i/NT; tiers.push(new THREE.Vector2(Math.max(.001, (1 - t)*.95), -1 + 2*t)); if (i < NT) tiers.push(new THREE.Vector2((1 - t - .6/NT)*.62, -1 + 2*(t + .35/NT))); }
+    tiers.push(new THREE.Vector2(0, 1.05));
+    const cone = new THREE.LatheGeometry(tiers, 8); cone.computeVertexNormals();
+    const trunkGeo = (()=>{ const parts = [new THREE.CylinderGeometry(.6, 1, 1, 6).translate(0, .5, 0)];
+      for (let k=0;k<3;k++){ const a = k*2.094 + .4, l = new THREE.CylinderGeometry(.22, .42, .55, 5).translate(0, .275, 0); l.rotateZ(.55); l.rotateY(a); l.translate(0, .8, 0); parts.push(l); }
+      return mergeGeometries(parts.map(g=>g.toNonIndexed())); })();
     const cm = new THREE.MeshStandardMaterial({roughness:.92});
     cm.onBeforeCompile = sh=>{                                  // leafy: brightness and normals broken up at leaf-cluster scale, fixed to the world
-      sh.vertexShader = 'varying vec3 vLeafP;\n' + sh.vertexShader.replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
+      sh.uniforms.uBare = U.uBare;
+      sh.vertexShader = 'varying vec3 vLeafP;\nvarying float vCrY;\n' + sh.vertexShader.replace('#include <worldpos_vertex>', `#include <worldpos_vertex>
+        vCrY = transformed.y;
         #ifdef USE_INSTANCING
           vLeafP = (modelMatrix*instanceMatrix*vec4(transformed, 1.)).xyz;
         #else
           vLeafP = (modelMatrix*vec4(transformed, 1.)).xyz;
         #endif`);
-      sh.fragmentShader = `varying vec3 vLeafP;
+      sh.fragmentShader = `varying vec3 vLeafP; varying float vCrY; uniform float uBare;
         float lh3(vec3 p){ return fract(sin(dot(p, vec3(127.1, 311.7, 74.7)))*43758.5453); }
         float ln3(vec3 p){ vec3 i = floor(p), f = fract(p); f = f*f*(3. - 2.*f);
           return mix(mix(mix(lh3(i), lh3(i + vec3(1,0,0)), f.x), mix(lh3(i + vec3(0,1,0)), lh3(i + vec3(1,1,0)), f.x), f.y),
                      mix(mix(lh3(i + vec3(0,0,1)), lh3(i + vec3(1,0,1)), f.x), mix(lh3(i + vec3(0,1,1)), lh3(i + vec3(1,1,1)), f.x), f.y), f.z); }
         ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-          float lf = ln3(vLeafP*1.7)*.6 + ln3(vLeafP*4.1)*.4; diffuseColor.rgb *= .62 + .62*lf;`)
+          float lf = ln3(vLeafP*1.7)*.6 + ln3(vLeafP*4.1)*.4; diffuseColor.rgb *= (.62 + .62*lf)*(.58 + .42*smoothstep(-1., .75, vCrY));   // darker inside and underneath
+          #ifdef BARE_OK
+          if (uBare > .5 && ln3(vLeafP*4.3)*.55 + ln3(vLeafP*12.)*.45 < .6) discard;                 // winter: a haze of twigs, the sky through it
+          #endif`)
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
           normal = normalize(normal + (vec3(ln3(vLeafP*2.3), ln3(vLeafP*2.3 + 17.), ln3(vLeafP*2.3 + 31.)) - .5)*.9);`); };
     cm.customProgramCacheKey = ()=>'vleaf';
-    snowify(cm);
-    nearC = new THREE.InstancedMesh(ball, cm, MAXN); nearK = new THREE.InstancedMesh(cone, cm, MAXN);
-    trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(.6, 1, 1, 6).translate(0, .5, 0), new THREE.MeshStandardMaterial({color:0x5a4a3c, roughness:.95}), MAXN);
-    for (const im of [nearC, nearK, trunks]){ im.count = 0; im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false; group.add(im); }
-    nearC.setColorAt(0, _c.set(0)); nearK.setColorAt(0, _c.set(0));
+    const cmD = cm.clone(); cmD.onBeforeCompile = cm.onBeforeCompile; cmD.defines = {BARE_OK:1}; cmD.customProgramCacheKey = ()=>'vleafD'; cmD.side = THREE.DoubleSide;
+    snowify(cm); snowify(cmD);
+    nearC = crowns.map(g=>new THREE.InstancedMesh(g, cmD, MAXN)); nearK = new THREE.InstancedMesh(cone, cm, MAXN);
+    trunks = new THREE.InstancedMesh(trunkGeo, new THREE.MeshStandardMaterial({color:0x5a4a3c, roughness:.95}), MAXN);
+    for (const im of [...nearC, nearK, trunks]){ im.count = 0; im.castShadow = true; im.receiveShadow = true; im.frustumCulled = false; group.add(im); }
+    for (const im of nearC) im.setColorAt(0, _c.set(0)); nearK.setColorAt(0, _c.set(0));
+    shrubIM = new THREE.InstancedMesh(crowns[2], cmD, 3000); shrubIM.count = 0; shrubIM.castShadow = true; shrubIM.receiveShadow = true; shrubIM.frustumCulled = false; shrubIM.setColorAt(0, _c.set(0)); group.add(shrubIM);
     st.n = n; st.ready = true; st.ms = performance.now() - t0; recolour(); shadowDirty = true;
   }
   function recolour(){
@@ -2834,7 +2861,7 @@ const VTREES = (()=>{
     last.set(1e9, 0, 0);                                                                // and the near ones again
   }
   function fillNear(c){
-    const bare = ui.season === 'winter', cap = Math.min(MAXN, Q().vtMax || 4000); let nc = 0, nk = 0, nt = 0;
+    const bare = ui.season === 'winter', cap = Math.min(MAXN, Q().vtMax || 4000); let nk = 0, nt = 0; const nc = [0, 0, 0];
     const R = NEAR, cx0 = Math.floor((c.x - R)/50), cx1 = Math.floor((c.x + R)/50), cz0 = Math.floor((c.z - R)/50), cz1 = Math.floor((c.z + R)/50);
     let L = [];
     for (let cx=cx0;cx<=cx1;cx++) for (let cz=cz0;cz<=cz1;cz++){ const C = cellIdx.get(cx + ',' + cz); if (!C) continue;
@@ -2844,13 +2871,25 @@ const VTREES = (()=>{
     for (const [, i] of L){ const x = T.x[i], z = T.z[i];
         const h = T.h[i], r = T.r[i], y = T.y[i], con = T.con[i], hs = T.hash[i];
         const ch = con ? h*.85 : Math.min(h - 1.2, Math.max(2*r*.95, h*.55)), cy = y + h - ch/2;
-        _d.position.set(x, y, z); _d.rotation.set(0, 0, 0); const tr = .08 + h*.011; _d.scale.set(tr, con ? h*.3 : h - ch*.8, tr); _d.updateMatrix(); trunks.setMatrixAt(nt++, _d.matrix);
+        _d.position.set(x, y, z); _d.rotation.set(0, (hs % 628)/100, 0); const tr = .08 + h*.011; _d.scale.set(tr, con ? h*.3 : h - ch*.55, tr); _d.updateMatrix(); trunks.setMatrixAt(nt++, _d.matrix);
         seasonCol(i, _c);
         if (con){ _d.position.set(x, cy, z); _d.rotation.set(0, (hs % 628)/100, 0); _d.scale.set(r, ch/2, r); _d.updateMatrix(); nearK.setMatrixAt(nk, _d.matrix); nearK.setColorAt(nk++, _c); }
-        else { const k = bare ? .62 : 1; _d.position.set(x, cy + (bare ? ch*.1 : 0), z); _d.rotation.set(0, (hs % 628)/100, 0); _d.scale.set(r*k, ch/2*k, r*k); _d.updateMatrix();
-          nearC.setMatrixAt(nc, _d.matrix); nearC.setColorAt(nc++, _c); } }
-    nearC.count = nc; nearK.count = nk; trunks.count = nt; st.near = nt;
-    for (const im of [nearC, nearK, trunks]){ im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
+        else { const k = bare ? .9 : 1, v = ch > 2.3*r ? 1 : (hs >> 5) % 3 === 0 ? 2 : 0;           // tall narrow crowns get the tall shape; a third of the rest the broad one
+          _d.position.set(x, cy, z); _d.rotation.set(0, (hs % 628)/100, 0); _d.scale.set(r*k, ch/2*k, r*k); _d.updateMatrix();
+          nearC[v].setMatrixAt(nc[v], _d.matrix); nearC[v].setColorAt(nc[v]++, _c); } }
+    let ns = 0;                                                   // garden shrubs within 90 m
+    if (SH){ const Rs = Math.min(90, R), se = ui.season, a0 = Math.floor((c.x - Rs)/50), a1 = Math.floor((c.x + Rs)/50), b0 = Math.floor((c.z - Rs)/50), b1 = Math.floor((c.z + Rs)/50);
+      for (let cx=a0;cx<=a1 && ns < 3000;cx++) for (let cz=b0;cz<=b1 && ns < 3000;cz++){ const C = SH.cell.get(cx + ',' + cz); if (!C) continue;
+        for (const i of C){ if (ns >= 3000) break; const x = SH.x[i], z = SH.z[i]; if (Math.hypot(x - c.x, z - c.z) > Rs) continue;
+          if (SH.inPlot[i]) continue;                                // the garden has its own plants
+          const h = SH.h[i], r = SH.r[i], hs = SH.hash[i]; _d.position.set(x, SH.y[i] + h*.48, z); _d.rotation.set(0, (hs % 628)/100, 0); _d.scale.set(r, h*.52, r); _d.updateMatrix();
+          _c.setRGB(...SHPAL[SH.c[i]], THREE.SRGBColorSpace).multiplyScalar(1.45);
+          if (se === 'spring') _c.lerp(_c2.setRGB(.45, .62, .24, THREE.SRGBColorSpace), .35); else if (se === 'autumn') _c.lerp(_c2.setHex([0xa0703a, 0x8a6a35, 0x7a7a3a][hs % 3], THREE.SRGBColorSpace), (hs >> 4) % 3 ? .45 : .1);
+          else if (se === 'winter' && hs % 3) _c.setHex(0x5f584e, THREE.SRGBColorSpace);          // a third are evergreen
+          shrubIM.setMatrixAt(ns, _d.matrix); shrubIM.setColorAt(ns++, _c); } } }
+    shrubIM.count = ns; shrubIM.instanceMatrix.needsUpdate = true; if (shrubIM.instanceColor) shrubIM.instanceColor.needsUpdate = true; st.shrubsNear = ns;
+    nearC.forEach((im, i)=>im.count = nc[i]); nearK.count = nk; trunks.count = nt; st.near = nt;
+    for (const im of [...nearC, nearK, trunks]){ im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true; }
     U.uNearC.value.set(c.x, 0, c.z); U.uNear.value = r3; last.copy(c); shadowDirty = true;
   }
   function update(){
@@ -2860,7 +2899,7 @@ const VTREES = (()=>{
     const c = camera.isPerspectiveCamera ? camera.position : (typeof ocontrols !== 'undefined' ? ocontrols.target : camera.position);
     // near trees only where they are close enough to need them: a view from far above keeps the cards alone
     const hgt = camera.isPerspectiveCamera ? c.y - groundY(c.x, c.z) : 1e9, want = hgt < 160;
-    if (!want){ if (nearC.count || U.uNearC.value.x < 1e8){ nearC.count = nearK.count = trunks.count = st.near = 0; U.uNearC.value.set(1e9, 0, 0); last.set(1e9, 0, 0); shadowDirty = true; } }
+    if (!want){ if (trunks.count || U.uNearC.value.x < 1e8){ for (const im of nearC) im.count = 0; nearK.count = trunks.count = st.near = shrubIM.count = 0; U.uNearC.value.set(1e9, 0, 0); last.set(1e9, 0, 0); shadowDirty = true; } }
     else if (Math.hypot(c.x - last.x, c.z - last.z) > 12) fillNear(c);
     U.uSunDir.value.copy(sun.position).sub(sun.target.position).normalize();
     U.uSun.value.copy(sun.color).multiplyScalar(sun.visible ? sun.intensity : 0);
@@ -2868,9 +2907,17 @@ const VTREES = (()=>{
     U.uEnvTop.value.copy(envSkyMat.uniforms.top.value); U.uEnvHor.value.copy(envSkyMat.uniforms.horizon.value); U.uEnvGnd.value.copy(envGround.material.color);
     if (scene.fog){ U.uFog.value.copy(scene.fog.color); U.uFogNear.value = scene.fog.near; U.uFogFar.value = scene.fog.far; }
   }
+  const SHPAL = [[62, 84, 40], [48, 70, 34], [78, 96, 46], [40, 58, 30], [92, 104, 56], [56, 80, 52], [70, 76, 40], [36, 50, 34]].map(a=>a.map(v=>v/255)), _c2 = new THREE.Color();
   async function load(){
     try { build(await unpack('gis/trees.json')); }
     catch(e){ console.warn('village trees', e); }
+    try { const r = await fetch('gis/shrubs.json'); if (!r.ok) throw new Error(r.status); const a = (await r.json()).s, n = a.length/5;   // gis/shrubs.json (tools/city/shrubs.py)
+      SH = {x:new Float32Array(n), z:new Float32Array(n), y:new Float32Array(n), h:new Float32Array(n), r:new Float32Array(n), c:new Uint8Array(n), hash:new Uint32Array(n), inPlot:new Uint8Array(n), cell:new Map()};
+      const inP = (x, z)=>{ let c = false; for (let i=0, j=PLOT.length-1;i<PLOT.length;j=i++){ const [xi, zi] = PLOT[i], [xj, zj] = PLOT[j]; if ((zi > z) !== (zj > z) && x < (xj - xi)*(z - zi)/(zj - zi) + xi) c = !c; } return c; };
+      let x = 0, z = 0; for (let i=0;i<n;i++){ x += a[i*5]; z += a[i*5+1]; SH.x[i] = x/10; SH.z[i] = z/10; SH.y[i] = groundY(x/10, z/10); SH.h[i] = a[i*5+2]/10; SH.r[i] = a[i*5+3]/10; SH.c[i] = a[i*5+4]; SH.hash[i] = hashStr(x + ',' + z); SH.inPlot[i] = inP(SH.x[i], SH.z[i]) ? 1 : 0;
+        const k = Math.floor(SH.x[i]/50) + ',' + Math.floor(SH.z[i]/50); let L = SH.cell.get(k); if (!L) SH.cell.set(k, L = []); L.push(i); }
+      st.shrubs = n; last.set(1e9, 0, 0); }
+    catch(e){ console.warn('shrubs', e); }
   }
   return {load, update, st, group};
 })();
@@ -3448,6 +3495,65 @@ const VCARS = (()=>{
     catch(e){ console.warn('cars', e); }
   }
   return {load, update, st, group, uNight, setRoads};
+})();
+
+/* ================= STREET LIGHTS: poles, heads, halos and light on the ground after dusk =================
+   gis/lamps.json (tools/city/lamps.py): 1,566 lights – the public-lighting passport's own in the south-west, elsewhere one every
+   30 m along the built-up streets. Sodium lights glow orange, LED white; each throws a pool of light on the ground (a draped
+   disc, added to what is there) and from afar is a small halo, so the village sparkles at night. No real lights: hundreds of
+   them would cost too much. */
+const VLAMPS = (()=>{
+  const group = new THREE.Group(); group.name = 'village-lamps'; cityGroup.add(group);
+  const st = {ready:false, n:0}, uNight = {value:0};
+  const COL = [new THREE.Color(1, .6, .26), new THREE.Color(.86, .92, 1)];
+  const poleMat = new THREE.MeshStandardMaterial({color:0x6d7377, roughness:.55, metalness:.4});
+  const headMat = new THREE.MeshStandardMaterial({color:0x3b4043, roughness:.5});
+  headMat.onBeforeCompile = sh=>{ sh.uniforms.uNight = uNight;
+    sh.fragmentShader = 'uniform float uNight;\n' + sh.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+      #ifdef USE_INSTANCING_COLOR
+        totalEmissiveRadiance += vColor*uNight*6.;
+      #endif`).replace('#include <color_fragment>', '');           // the instance colour is the light's, not the paint's
+  }; headMat.customProgramCacheKey = ()=>'lamphead';
+  const haloMat = new THREE.ShaderMaterial({uniforms:{uNight}, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, toneMapped:false,
+    vertexShader:`attribute vec3 iP; attribute vec3 iC; varying vec2 vQ; varying vec3 vC; varying float vA; uniform float uNight;
+      void main(){ vec4 mv = viewMatrix*vec4(iP, 1.); float d = -mv.z; float s = max(.7, d*.006);      // at least a few pixels far away
+        mv.xy += position.xy*s; vQ = position.xy; vC = iC; vA = uNight*smoothstep(6000., 1500., d); gl_Position = projectionMatrix*mv; }`,
+    fragmentShader:`varying vec2 vQ; varying vec3 vC; varying float vA;
+      void main(){ float r = length(vQ); if (r > 1.) discard; float g = exp(-r*r*5.)*.9 + exp(-r*r*40.)*.8; gl_FragColor = vec4(vC*g*vA, 1.); }`});
+  const poolMat = new THREE.ShaderMaterial({uniforms:{uNight}, transparent:true, depthWrite:false, blending:THREE.AdditiveBlending, toneMapped:false,
+    polygonOffset:true, polygonOffsetFactor:-6, polygonOffsetUnits:-20,
+    vertexShader:`attribute vec3 color; varying vec2 vU; varying vec3 vC; void main(){ vU = uv; vC = color; gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.); }`,
+    fragmentShader:`varying vec2 vU; varying vec3 vC; uniform float uNight;
+      void main(){ float r = length(vU); if (r > 1.) discard; float g = pow(1. - r, 2.)*.5 + pow(1. - r, 6.)*.45; gl_FragColor = vec4(mix(vC, vec3(1.), .2)*g*uNight, 1.); }`});
+  let pools = null, halos = null;
+  async function load(){
+    if (!TERRAIN.ok) return;
+    try { const r = await fetch('gis/lamps.json'); if (!r.ok) throw new Error(r.status); const L = (await r.json()).l, n = L.length;
+      const pole = new THREE.InstancedMesh(new THREE.CylinderGeometry(.045, .075, 1, 7).translate(0, .5, 0), poleMat, n);
+      const arm = new THREE.InstancedMesh(new THREE.BoxGeometry(1, .045, .045).translate(.5, 0, 0), poleMat, n);
+      const head = new THREE.InstancedMesh(new THREE.BoxGeometry(.6, .1, .24).translate(.3, 0, 0), headMat, n);
+      const d = new THREE.Object3D(), iP = new Float32Array(n*3), iC = new Float32Array(n*3), pos = [], uv = [], col = [], idx = [];
+      L.forEach(([x, z, h, k, a], i)=>{ x /= 10; z /= 10; h /= 10; a /= 1000; const y = groundY(x, z), al = h > 7 ? 1.4 : .8, c = COL[k];
+        d.position.set(x, y, z); d.rotation.set(0, 0, 0); d.scale.set(1, h, 1); d.updateMatrix(); pole.setMatrixAt(i, d.matrix);
+        d.position.set(x, y + h - .04, z); d.rotation.set(0, -a, 0); d.scale.set(al, 1, 1); d.updateMatrix(); arm.setMatrixAt(i, d.matrix);
+        const hx = x + Math.cos(a)*al, hz = z + Math.sin(a)*al; d.position.set(x + Math.cos(a)*(al - .35), y + h - .1, z + Math.sin(a)*(al - .35)); d.scale.set(1, 1, 1); d.updateMatrix(); head.setMatrixAt(i, d.matrix); head.setColorAt(i, c);
+        iP.set([hx, y + h - .22, hz], i*3); iC.set([c.r, c.g, c.b], i*3);
+        const R = h*1.35, N = 5, b = pos.length/3;                   // the pool: a 5 × 5 grid on the ground under the head
+        for (let j=0;j<N;j++) for (let q=0;q<N;q++){ const u = j/(N - 1)*2 - 1, v = q/(N - 1)*2 - 1, px = hx + u*R, pz = hz + v*R;
+          pos.push(px, groundY(px, pz) + .06, pz); uv.push(u, v); col.push(c.r, c.g, c.b); }
+        for (let j=0;j<N-1;j++) for (let q=0;q<N-1;q++){ const a0 = b + j*N + q; idx.push(a0, a0 + 1, a0 + N, a0 + 1, a0 + N + 1, a0 + N); } });
+      for (const im of [pole, arm, head]){ im.castShadow = true; im.receiveShadow = true; im.raycast = ()=>{}; group.add(im); }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx); g.computeBoundingSphere();
+      pools = new THREE.Mesh(g, poolMat); pools.renderOrder = 30; pools.visible = false; pools.raycast = ()=>{}; group.add(pools);
+      const q = new THREE.InstancedBufferGeometry(); q.setAttribute('position', new THREE.Float32BufferAttribute([-1,-1,0, 1,-1,0, 1,1,0, -1,1,0], 3)); q.setIndex([0,1,2, 0,2,3]);
+      q.setAttribute('iP', new THREE.InstancedBufferAttribute(iP, 3)); q.setAttribute('iC', new THREE.InstancedBufferAttribute(iC, 3)); q.instanceCount = n;
+      halos = new THREE.Mesh(q, haloMat); halos.frustumCulled = false; halos.renderOrder = 31; halos.visible = false; halos.raycast = ()=>{}; group.add(halos);
+      st.n = n; st.ready = true; shadowDirty = true; setNight(uNight.value); if (typeof GIS !== 'undefined' && GIS.apply3D) GIS.apply3D(); }
+    catch(e){ console.warn('lamps', e); }
+  }
+  function setNight(k){ uNight.value = k; if (pools){ pools.visible = halos.visible = k > .02; } }
+  return {load, st, group, uNight, setNight};
 })();
 
 /* ---------- neighbouring houses: levels of detail, impostors and quadtree occlusion culling ----------
@@ -5006,7 +5112,7 @@ const GIS = (()=>{
   const GY = -0.215;                                              // the garden's surrounding ground (see buildCity)
   const gY = (x, y)=>groundY(x, y);                               // the ground at a point (TERRAIN)
   const KEY = STORE_KEY + '-gis2';                               // v2: orthophoto on and trees off by default
-  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, rd:true, fn:true, cars:true, lp:false, ls:true, lh:false, open:{}},
+  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, rd:true, fn:true, cars:true, sl:true, lp:false, ls:true, lh:false, open:{}},
     (()=>{ try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch(e){ return {}; } })());
   const save = ()=>{ try { localStorage.setItem(KEY, JSON.stringify(st)); } catch(e){} };
   const byK = Object.fromEntries(CAT.map(c=>[c.k, c]));
@@ -5236,15 +5342,15 @@ const GIS = (()=>{
   }
   let built = false;
   function build3D(){ if (built || !V) return; built = true; buildLamps(); buildFurniture(); apply3D(); shadowDirty = true; }
-  function apply3D(){                                            // the village-wide trees (VTREES) took over from the 378 found here around the plot
-    lampG.visible = st.lamps; furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); VFENCES.group.visible = st.fn; VFENCES.update(true); VCARS.group.visible = st.cars; shadowDirty = true; }
+  function apply3D(){                                            // the village-wide trees (VTREES) took over from the 378 found here around the plot; the village's lights include the passport's
+    lampG.visible = st.lamps && !(st.sl && VLAMPS.st.ready); furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); VFENCES.group.visible = st.fn; VFENCES.update(true); VCARS.group.visible = st.cars; VLAMPS.group.visible = st.sl; shadowDirty = true; }
   let nightK = -1, sunSig = '', ovLight = 1;
   function updateNight(){
     const sig = sunUI.day + '|' + sunUI.time; if (sig === sunSig) return; sunSig = sig;
     const alt = sunPosition(sunDate()).alt, k = THREE.MathUtils.clamp((-alt + 1)/6, 0, 1); if (Math.abs(k - nightK) < .01) return; nightK = k;
     lampMat.na.emissiveIntensity = lampMat.led.emissiveIntensity = 3.2*k; poolMat.na.opacity = .95*k; poolMat.led.opacity = .7*k; poolMat.na.visible = poolMat.led.visible = k > .01;
     ovLight = 1 - .5*k; for (const m of meshes.values()) if (!m.userData.base) m.material.color.setScalar(ovLight);
-    CITY3D.uNight.value = k; VCARS.uNight.value = k;
+    CITY3D.uNight.value = k; VCARS.uNight.value = k; VLAMPS.setNight(k);
   }
 
   /* ---------- labels: parcel numbers, street names, house numbers, the identified point ---------- */
@@ -5410,7 +5516,7 @@ const GIS = (()=>{
         if (on) h += `<div class="row gis-sub"><label for="op-${c.k}">Opacity</label><input id="op-${c.k}" type="range" min="0.1" max="1" step="0.05" value="${st.on[c.k]}" data-op="${c.k}">${c.leg ? `<button class="btn gis-legb" data-leg="${c.k}" aria-expanded="false">Legend</button>` : ''}</div>${c.k === 'up25' || c.k === 'up21' ? `<p class="note">${ZONE_CODES}</p>` : ''}<div class="gis-leg" id="leg-${c.k}" hidden></div>`;
         h += `</div>`; }
       h += `</details>`; }
-    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],['rd',`Roads, pavements, kerbs and crossings (${VROADS.st.km ? Math.round(VROADS.st.km) + ' km' : '…'})`],['fn',`Garden fences, walls and hedges (${VFENCES.st.km ? Math.round(VFENCES.st.km) + ' km' : '…'})`],['cars',`Parked cars from the aerial photo (${VCARS.st.parked || '…'}) and traffic`],
+    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],['rd',`Roads, pavements, kerbs and crossings (${VROADS.st.km ? Math.round(VROADS.st.km) + ' km' : '…'})`],['fn',`Garden fences, walls and hedges (${VFENCES.st.km ? Math.round(VFENCES.st.km) + ' km' : '…'})`],['cars',`Parked cars from the aerial photo (${VCARS.st.parked || '…'}) and traffic`],['sl',`Street lights of the whole village (${VLAMPS.st.n ? VLAMPS.st.n.toLocaleString('en') : '…'}), lit after dusk`],
       ['ls','Street names'],['lp','Parcel numbers'],['lh','House numbers']].map(([k, t])=>`<label class="check"><input type="checkbox" data-g3="${k}"${st[k] ? ' checked' : ''}> ${t}</label>`).join('');
     h += `<p class="note">Sources: village map portal Chýně (GisOnline.cz, © TopGis, © Obec Chýně), © ČÚZK (cadastre, RÚIAN, DTM, orthophotos, DMR5G, DMP OK), © CENIA (military surveys), flood zones © MŽP/VÚV. Read in December 2026; the portal itself is always newer.</p>`;
     el.innerHTML = h; wire();
@@ -5504,7 +5610,7 @@ const GIS = (()=>{
   render();
   loadVec().then(()=>{ build3D(); render(); gardenHint(); }).catch(e=>{ console.warn('map data', e); if (el) el.insertAdjacentHTML('afterbegin', '<p class="note">The map data next to this page could not be loaded.</p>'); });
   ensureTiers();
-  return {tick, labels, identify, get idOn(){ return idOn; }, setIdentify, info, flyTo, toPlan, toS};
+  return {tick, labels, identify, get idOn(){ return idOn; }, setIdentify, info, flyTo, toPlan, toS, apply3D:()=>{ if (built) apply3D(); }};
 })();
 
 function gisOn(){ try { return GIS.idOn; } catch(e){ return false; } }   // safe from the pointer handlers, which are set up before this block runs
@@ -7714,7 +7820,7 @@ mat.lawn.color.setHex(SEASON[ui.season].lawn); setSeason(ui.season, true);
 if (!ownSince) applyCam(DEFAULT_CAM);
 initDone = true;
 document.getElementById('app').classList.remove('booting');
-setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()).then(()=>VFENCES.load()).then(()=>VCARS.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
+setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()).then(()=>VFENCES.load()).then(()=>VCARS.load()).then(()=>VLAMPS.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
 
 /* ---------- start-up ----------
    Compiling shaders is the slowest part of loading. Every program the first frame needs is created up front and

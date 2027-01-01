@@ -2356,7 +2356,8 @@ const TERRAIN = await (async ()=>{
   function draw(g, kmax, kmin){ if (kmin > kmax){ g.setDrawRange(0, 0); return; } g.setDrawRange(start[kmax], end(kmin) - start[kmax]); }
   // a map square of half-size h (in S-JTSK around C5) on these uv: texture repeat and offset
   const mapUV = (tex, h)=>{ tex.repeat.set(HZ/h, HZ/h); tex.offset.set(.5 - HZ/(2*h), .5 - HZ/(2*h)); tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping; };
-  return {ok:true, ground, toPlan, toS, C5, levelOf, geo, draw, mapUV, NL, half, HZ};
+  function stepAt(x, z){ const [e, n] = toS(x, z), de = Math.abs(e - C5[0]), dn = Math.abs(C5[1] - n); let k = 0; while (k < NL-1 && (de > half(k) || dn > half(k))) k++; return step(k); }
+  return {ok:true, ground, toPlan, toS, C5, levelOf, geo, draw, mapUV, NL, half, HZ, stepAt};
 })();
 const groundY = TERRAIN.ground;
 // photo and map grounds seen from close by: a faint grain, fixed to the world, that fades out by 120 m (the pictures are 0.25–4 m a pixel)
@@ -2788,6 +2789,246 @@ const VEXTRA = (()=>{
     catch(e){ console.warn('ponds and power lines', e); }
   }
   return {load, st, group};
+})();
+
+/* ================= ROADS: streets, pavements, paths and the railway on the terrain =================
+   gis/streets.json (tools/city/streets.py) from OpenStreetMap (© OpenStreetMap contributors, ODbL): every road, path, track and
+   railway within 4 km by its class, width and surface, the zebra crossings, car parks and painted bays. The page lays them on the
+   terrain as ribbons whose points follow the ground (at most half its grid spacing apart), with kerbs along the built-up streets,
+   centre and edge lines on the through roads, pavements where the map has them, and bridges with a deck and parapets.
+   The surfaces are drawn in the shader (asphalt with patches, cracks and wheel tracks, block paving, concrete slabs, gravel,
+   dirt tracks with a grassy middle, setts, ballast with sleepers) and fade out from 260 to 480 m away, where the photo base
+   map shows the roads well enough. Cut into 500 m tiles, each drawn only near the camera. */
+const VROADS = (()=>{
+  const group = new THREE.Group(); group.name = 'village-roads'; cityGroup.add(group);
+  const st = {ready:false, ways:0, km:0, tiles:0, verts:0, crossings:0, bridges:0, ms:0};
+  const TILE = 500, SOLID_FAR = 420, uFade = {value:new THREE.Vector2(260, 480)};
+  const K = {asphalt:0, pavers:1, concrete:2, gravel:3, dirt:4, sett:5, ballast:6};
+  const tiles = new Map();
+  const buf = ()=>({p:[], n:[], r:[], i:[]});
+  const tileAt = (x, z)=>{ const i = Math.floor(x/TILE), j = Math.floor(z/TILE), key = i + ',' + j; let t = tiles.get(key);
+    if (!t){ t = {cx:(i + .5)*TILE, cz:(j + .5)*TILE, s:buf(), m:buf(), k:buf(), meshes:[]}; tiles.set(key, t); } return t; };
+  const vtx = (b, x, y, z, n, r0, r1, r2, r3)=>{ b.p.push(x, y, z); b.n.push(n[0], n[1], n[2]); b.r.push(r0, r1, r2, r3); return b.p.length/3 - 1; };
+  function tri(b, a, c, d){                                      // wound so its face turns the way its first vertex's normal does
+    const P = b.p, N = b.n, ux = P[c*3] - P[a*3], uy = P[c*3+1] - P[a*3+1], uz = P[c*3+2] - P[a*3+2], vx = P[d*3] - P[a*3], vy = P[d*3+1] - P[a*3+1], vz = P[d*3+2] - P[a*3+2];
+    const nx = uy*vz - uz*vy, ny = uz*vx - ux*vz, nz = ux*vy - uy*vx;
+    if (nx*N[a*3] + ny*N[a*3+1] + nz*N[a*3+2] >= 0) b.i.push(a, c, d); else b.i.push(a, d, c); }
+  const UP = [0, 1, 0];
+  function normalAt(x, z){ const e = 1, hx = groundY(x + e, z) - groundY(x - e, z), hz = groundY(x, z + e) - groundY(x, z - e), L = Math.hypot(hx, 2*e, hz);
+    return [-hx/L, 2*e/L, -hz/L]; }
+  // a polyline resampled on the ground: points {x, z, y, u (metres along), ox, oz (left offset direction, mitred), n}
+  function sample(pts, breaks, bridge, far){
+    const out = [], L = [0]; for (let i=1;i<pts.length;i++) L.push(L[i-1] + Math.hypot(pts[i][0] - pts[i-1][0], pts[i][1] - pts[i-1][1]));
+    const y0 = groundY(pts[0][0], pts[0][1]) + .05, y1 = groundY(pts[pts.length-1][0], pts[pts.length-1][1]) + .05, tot = L[L.length-1] || 1;
+    const add = (x, z, u)=>{ if (out.length && u - out[out.length-1].u < .05) return; out.push({x, z, u, y:bridge ? y0 + (y1 - y0)*u/tot : groundY(x, z), n:bridge ? UP : normalAt(x, z)}); };
+    let bi = 0; breaks.sort((a, b)=>a - b);
+    for (let i=0;i+1<pts.length;i++){
+      const [ax, az] = pts[i], [bx, bz] = pts[i+1], sl = L[i+1] - L[i]; if (sl < .01) continue;
+      const stp = far ? 40 : Math.max(2.5, Math.min(12, TERRAIN.stepAt((ax + bx)/2, (az + bz)/2)*.75)), n = Math.max(1, Math.ceil(sl/stp)), us = [];
+      for (let k=0;k<n;k++) us.push(L[i] + sl*k/n);
+      while (bi < breaks.length && breaks[bi] < L[i+1]){ if (breaks[bi] > L[i]) us.push(breaks[bi]); bi++; }
+      us.sort((a, b)=>a - b);
+      for (const u of us){ const t = (u - L[i])/sl; add(ax + (bx - ax)*t, az + (bz - az)*t, u); } }
+    const [lx, lz] = pts[pts.length-1]; add(lx, lz, tot);
+    for (let i=0;i<out.length;i++){                               // left normal of each side, mitred at the turns (at most 2×)
+      const a = out[Math.max(0, i-1)], b = out[i], c = out[Math.min(out.length-1, i+1)];
+      let n1x = -(b.z - a.z), n1z = b.x - a.x, n2x = -(c.z - b.z), n2z = c.x - b.x; const l1 = Math.hypot(n1x, n1z), l2 = Math.hypot(n2x, n2z);
+      if (l1 > 1e-6){ n1x /= l1; n1z /= l1; } else { n1x = n2x/(l2 || 1); n1z = n2z/(l2 || 1); }
+      if (l2 > 1e-6){ n2x /= l2; n2z /= l2; } else { n2x = n1x; n2z = n1z; }
+      let mx = n1x + n2x, mz = n1z + n2z; const ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml;
+      const sc = 1/Math.max(.5, mx*n1x + mz*n1z); b.ox = mx*sc; b.oz = mz*sc; }
+    return out;
+  }
+  // a strip between lateral offsets o0 and o1 (left positive) over the sampled run S[i0..i1]; dy0/dy1 raise each edge;
+  // side: 0 lies on the ground, ±1 a vertical face turned left/right. keep(a, b) decides per stretch.
+  function strip(b, S, i0, i1, o0, o1, dy0, dy1, side, bridge, attr, keep){
+    let prev = -1;
+    const pair = s=>{ const x0 = s.x + s.ox*o0, z0 = s.z + s.oz*o0, x1 = s.x + s.ox*o1, z1 = s.z + s.oz*o1;
+      const g0 = bridge ? s.y : (side ? s.y : groundY(x0, z0)), g1 = bridge ? s.y : (side ? s.y : groundY(x1, z1));
+      const n = side ? [s.ox*side, 0, s.oz*side] : s.n;
+      const a = vtx(b, x0, g0 + dy0, z0, n, ...attr(s, o0)); vtx(b, x1, g1 + dy1, z1, n, ...attr(s, o1)); return a; };
+    for (let i=i0;i<i1;i++){
+      if (keep && !keep(S[i], S[i+1])){ prev = -1; continue; }
+      if (prev < 0) prev = pair(S[i]);
+      const nx = pair(S[i+1]); tri(b, prev, prev + 1, nx); tri(b, nx, prev + 1, nx + 1); prev = nx; }
+  }
+  // each run of a sampled line that stays in one tile
+  function runs(S, fn){
+    const mid = i=>[(S[i].x + S[i+1].x)/2, (S[i].z + S[i+1].z)/2], key = i=>{ const [x, z] = mid(i); return Math.floor(x/TILE) + ',' + Math.floor(z/TILE); };
+    let i0 = 0, k0 = key(0);
+    for (let i=1;i<S.length-1;i++){ const k = key(i); if (k !== k0){ fn(tileAt(...mid(i0)), i0, i); i0 = i; k0 = k; } }
+    fn(tileAt(...mid(i0)), i0, S.length - 1); }
+  function hash(n){ n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3); n = n ^ (n >>> 4); n = Math.imul(n, 0x27d4eb2d); n = n ^ (n >>> 15); return (n >>> 0)/4294967296; }
+
+  function build(d){
+    const t0 = performance.now();
+    const dec = a=>{ const out = [[a[0]/10, a[1]/10]]; let x = a[0], z = a[1]; for (let i=2;i+1<a.length;i+=2){ x += a[i]; z += a[i+1]; out.push([x/10, z/10]); } return out; };
+    const W = d.w.map(w=>({c:w[0], s:w[1], hw:w[2]/20, f:w[3], pts:dec(w.slice(4))}));
+    // junctions: road points shared by more than one road (or met twice), with the widest other road there
+    const at = new Map(), key = p=>Math.round(p[0]*10) + ',' + Math.round(p[1]*10);
+    W.forEach((w, wi)=>{ if (w.c > 6) return; w.pts.forEach((p, i)=>{ const k = key(p); if (!at.has(k)) at.set(k, []); at.get(k).push([wi, i === 0 || i === w.pts.length - 1 ? 1 : 2]); }); });
+    const xing = (d.x || []).map(([x, z, a, wd, bw])=>({x:x/10, z:z/10, a:a/1000, w:wd/10, b:bw/10}));
+    const plot = ([x, z])=>Math.hypot(x, z);
+    for (const [wi, w] of W.entries()){
+      st.ways++;
+      const bridge = !!(w.f & 1), far = w.pts.every(p=>plot(p) > 2600);
+      // stretches to leave out for kerbs and lines: other roads meeting this one, and zebra crossings
+      const cum = [0]; for (let i=1;i<w.pts.length;i++) cum.push(cum[i-1] + Math.hypot(w.pts[i][0] - w.pts[i-1][0], w.pts[i][1] - w.pts[i-1][1]));
+      const trims = [], mtrims = [];                              // [u, r]: kerbs stop where other roads join (degree ≥ 3); lines also at crossings, not at driveways
+      if (w.c <= 6){
+        w.pts.forEach((p, i)=>{ const list = at.get(key(p)); if (!list) return; let deg = 0, ow = 0, oc = 9;
+          for (const [oj, dg] of list){ deg += dg; if (oj !== wi){ ow = Math.max(ow, W[oj].hw); oc = Math.min(oc, W[oj].c); } }
+          if (deg < 3 || !ow) return;
+          trims.push([cum[i], ow + (oc <= 5 ? 2.5 : 1)]); if (oc <= 5) mtrims.push([cum[i], ow + 1]); });
+        for (const c of xing){
+          for (let i=0;i+1<w.pts.length;i++){ const [ax, az] = w.pts[i], [bx, bz] = w.pts[i+1], dx = bx - ax, dz = bz - az, l2 = dx*dx + dz*dz; if (!l2) continue;
+            const t = Math.max(0, Math.min(1, ((c.x - ax)*dx + (c.z - az)*dz)/l2)); if (Math.hypot(ax + dx*t - c.x, az + dz*t - c.z) < .5){ mtrims.push([cum[i] + Math.sqrt(l2)*t, c.b/2 + 1.5]); break; } } } }
+      const breaks = []; for (const [u, r] of trims.concat(mtrims)) breaks.push(u - r, u + r);
+      const S = sample(w.pts, breaks, bridge, far); if (S.length < 2) continue;
+      st.km += cum[cum.length-1]/1000;
+      const clearOf = list=>(a, b)=>{ const u = (a.u + b.u)/2; for (const [tu, r] of list) if (Math.abs(u - tu) < r) return false; return true; };
+      const clear = clearOf(trims), clearM = clearOf(mtrims);
+      const seed = hash(wi + 7)*.8, hw = w.hw, kind = w.s;
+      const surf = (s, o)=>[kind + seed, o, hw, s.u];
+      runs(S, (T, i0, i1)=>{
+        if (bridge){ st.bridges++;                                  // deck, its edge and parapets: solid, with the rest of the kerbs
+          const deck = (s, o)=>[.12, .12, .13, 0], edge = (s, o)=>[.62, .61, .58, 0], rail = (s, o)=>[.5, .52, .54, 0];
+          strip(T.k, S, i0, i1, -hw - .3, hw + .3, .02, .02, 0, true, deck);
+          for (const sd of [1, -1]){ const o = sd*(hw + .3);
+            strip(T.k, S, i0, i1, o, o, -.9, .02, sd, true, edge);
+            strip(T.k, S, i0, i1, o - sd*.15, o - sd*.15, .02, 1.0, sd, true, rail); strip(T.k, S, i0, i1, o - sd*.15, o - sd*.15, .02, 1.0, -sd, true, rail);
+            strip(T.k, S, i0, i1, o - sd*.22, o - sd*.08, 1.0, 1.0, 0, true, rail); }
+          return; }
+        strip(T.s, S, i0, i1, -hw, hw, .03, .03, 0, false, surf);
+        if (w.c === 12){ const r = (s, o)=>[4 + seed, 0, 0, s.u]; for (const o of [-.72, .72]) strip(T.m, S, i0, i1, o - .04, o + .04, .045, .045, 0, false, r); return; }
+        if (far) return;
+        const kerb = !!(w.f & 2) || (w.f & 12);
+        for (const sd of [1, -1]){
+          const walk = sd > 0 ? w.f & 4 : w.f & 8, o = sd*hw;
+          if (walk){ const pv = (s, oo)=>[K.pavers + seed, 0, 99, s.u]; strip(T.s, S, i0, i1, o + sd*.15, o + sd*2.0, .1, .1, 0, false, pv, clear); }
+          if (kerb){ const kc = (s, oo)=>[.66, .65, .62, 0];            // kerb: 15 cm wide, 12 cm above the road
+            strip(T.k, S, i0, i1, o, o, .02, .14, -sd, false, kc, clear);
+            strip(T.k, S, i0, i1, o, o + sd*.15, .14, .14, 0, false, kc, clear);
+            if (!walk) strip(T.k, S, i0, i1, o + sd*.15, o + sd*.15, .14, -.05, sd, false, kc, clear); } }
+        if (w.f & 16){ const ln = (s, o)=>[2 + seed, 0, 0, s.u];   // centre line (the lane divider on the motorway): 3 m dashes
+          strip(T.m, S, i0, i1, -.06, .06, .04, .04, 0, false, ln, clearM); }
+        if (w.f & 32){ const e = w.c === 0 ? .125 : .0625, ln = (s, o)=>[1 + seed, 0, 0, s.u];
+          for (const sd of [1, -1]){ const o = sd*(hw - .35); strip(T.m, S, i0, i1, o - e, o + e, .04, .04, 0, false, ln, clearM); } }
+      });
+    }
+    // zebra crossings: stripes 0.5 m wide along the road, 0.5 m apart, across its width
+    for (const c of xing){ const T = tileAt(c.x, c.z), dx = Math.cos(c.a), dz = Math.sin(c.a), lx = -dz, lz = dx, half = c.w/2 - .25, nu = Math.max(2, Math.ceil(c.w/1.5)), nb = 2;
+      const b = T.m, base = b.p.length/3, seed = hash(Math.round(c.x*10) ^ Math.round(c.z*7))*.8;
+      for (let j=0;j<=nb;j++) for (let i=0;i<=nu;i++){ const s = (j/nb - .5)*c.b, o = -half + 2*half*i/nu, x = c.x + dx*s + lx*o, z = c.z + dz*s + lz*o;
+        vtx(b, x, groundY(x, z) + .045, z, normalAt(x, z), 3 + seed, 0, 0, o + half + .25); }
+      for (let j=0;j<nb;j++) for (let i=0;i<nu;i++){ const a = base + j*(nu + 1) + i; tri(b, a, a + 1, a + nu + 1); tri(b, a + 1, a + nu + 2, a + nu + 1); }
+      st.crossings++; }
+    // car parks and lay-bys: triangulated, longest edges halved until none is over 6 m, laid on the ground (shared corners per tile)
+    const V2 = (x, y)=>new THREE.Vector2(x, y), dist = (A, B)=>Math.hypot(A[0] - B[0], A[1] - B[1]), mid = (A, B)=>[(A[0] + B[0])/2, (A[1] + B[1])/2];
+    for (const a of d.a || []){ const kind = [K.asphalt, K.pavers, K.gravel][a[0]] ?? 0, ring = dec(a.slice(1)); if (ring.length > 3 && key(ring[0]) === key(ring[ring.length-1])) ring.pop(); if (ring.length < 3) continue;
+      const seed = hash(a[1] ^ a[2])*.8, tris = THREE.ShapeUtils.triangulateShape(ring.map(([x, z])=>V2(x, z)), []), T = tileAt(ring[0][0], ring[0][1]), vm = new Map();
+      const v = P=>{ const k = Math.round(P[0]*100) + ',' + Math.round(P[1]*100); let i = vm.get(k); if (i === undefined){ i = vtx(T.s, P[0], groundY(P[0], P[1]) + .025, P[1], normalAt(P[0], P[1]), kind + seed, 0, 99, 0); vm.set(k, i); } return i; };
+      const split = (A, B, C, dep)=>{ const ab = dist(A, B), bc = dist(B, C), ca = dist(C, A), m = Math.max(ab, bc, ca);
+        if (m > 6 && dep < 14){ if (m === ab){ const M = mid(A, B); split(A, M, C, dep + 1); split(M, B, C, dep + 1); }
+          else if (m === bc){ const M = mid(B, C); split(A, B, M, dep + 1); split(A, M, C, dep + 1); } else { const M = mid(C, A); split(A, B, M, dep + 1); split(M, B, C, dep + 1); } return; }
+        tri(T.s, v(A), v(B), v(C)); };
+      for (const [i, j, k] of tris) split(ring[i], ring[j], ring[k], 0); }
+    for (const r of d.s || []){ const ring = dec(r);                // painted bays
+      for (let i=0;i+1<ring.length;i++){ const S = sample([ring[i], ring[i+1]], [], false, false); if (S.length < 2) continue;
+        runs(S, (T, i0, i1)=>strip(T.m, S, i0, i1, -.05, .05, .045, .045, 0, false, (s, o)=>[1.3, 0, 0, s.u])); } }
+    // meshes per tile
+    const mats = materials();
+    for (const T of tiles.values()){
+      for (const [k, m, ord] of [['s', mats.surf, 11], ['m', mats.mark, 12], ['k', mats.solid, 0]]){ const b = T[k]; if (!b.i.length) continue;
+        const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(b.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(b.n, 3));
+        if (k === 'k') g.setAttribute('color', new THREE.Float32BufferAttribute(b.r.filter((_, i)=>i%4 !== 3), 3)); else g.setAttribute('rd', new THREE.Float32BufferAttribute(b.r, 4));
+        g.setIndex(b.p.length/3 > 65535 ? new THREE.Uint32BufferAttribute(b.i, 1) : new THREE.Uint16BufferAttribute(b.i, 1)); g.computeBoundingSphere();
+        const mesh = new THREE.Mesh(g, m); mesh.renderOrder = ord; mesh.receiveShadow = true; mesh.castShadow = false; mesh.raycast = ()=>{}; mesh.userData.noAO = k !== 'k';
+        mesh.userData.far = k === 'k' ? SOLID_FAR : uFade.value.y; mesh.name = 'roads-' + k; mesh.visible = false; group.add(mesh); T.meshes.push(mesh); st.verts += b.p.length/3;
+        T[k] = null; } }
+    st.tiles = tiles.size; st.ready = true; st.ms = Math.round(performance.now() - t0); update(true); shadowDirty = reflDirty = true;
+  }
+
+  const GLSL_NOISE = `
+    float rdh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }
+    float rdn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3. - 2.*f); return mix(mix(rdh(i), rdh(i + vec2(1,0)), f.x), mix(rdh(i + vec2(0,1)), rdh(i + vec2(1,1)), f.x), f.y); }
+    float aastep(float e, float x){ float w = max(fwidth(x), 1e-4)*.7; return smoothstep(e - w, e + w, x); }
+`;
+  function decal(m, body, key){
+    m.onBeforeCompile = sh=>{ sh.uniforms.uFade = uFade; sh.uniforms.uSnowR = snowU.uSnow;
+      sh.vertexShader = 'attribute vec4 rd;\nvarying vec4 vRd;\nvarying vec3 vRP;\n' + sh.vertexShader.replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\n  vRd = rd; vRP = (modelMatrix*vec4(transformed, 1.)).xyz;');
+      sh.fragmentShader = 'uniform vec2 uFade;\nuniform float uSnowR;\nvarying vec4 vRd;\nvarying vec3 vRP;\nfloat rdRough = .9;\n' + GLSL_NOISE + sh.fragmentShader
+        .replace('#include <color_fragment>', '#include <color_fragment>\n' + body)
+        .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n  roughnessFactor = rdRough;'); };
+    m.customProgramCacheKey = ()=>key; return m; }
+  function materials(){
+    const surf = decal(new THREE.MeshStandardMaterial({color:0xffffff, roughness:.9, transparent:true, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-3, polygonOffsetUnits:-10}), `
+      { float kd = floor(vRd.x + .001), seed = fract(vRd.x + .001)/.8, ac = vRd.y, hw = vRd.z, u = vRd.w;
+        vec2 p = vRP.xz; float dd = distance(cameraPosition, vRP), px = max(fwidth(p.x), fwidth(p.y));
+        float fine = mix(rdn(p*23.) - .5, 0., smoothstep(.015, .05, px)), med = rdn(p*1.7) - .5, big = rdn(p*.13 + seed*7.) - .5;
+        float edge = hw > 50. ? 1. : smoothstep(0., .06, hw - abs(ac)), alpha = edge;
+        vec3 c;
+        if (kd < .5){                                            // asphalt: tone per road, patches, cracks, wheel tracks, dusty edges
+          c = vec3(.105, .106, .11)*(1. + .55*seed);
+          c *= 1. + .5*fine + .14*med + .28*big;
+          float pch = smoothstep(.62, .64, rdn(p*.35 + 3.1 + seed*11.)); c = mix(c, c*.72, pch*.8);
+          float cr = abs(rdn(p*.9 + seed*5.) - .5) + .012*(rdn(p*9.) - .5), crm = smoothstep(.55, .75, rdn(p*.21 + seed*3.));   // sealed cracks, here and there
+          c *= 1. - .45*crm*(1. - smoothstep(.0025, .006 + px*.3, cr))*(1. - smoothstep(.015, .05, px));
+          if (hw < 50. && hw > 2.){ float lane = abs(abs(ac) - hw*.5); c *= 1. - .1*exp(-pow((lane - .85)/.32, 2.)); c *= 1. + .25*smoothstep(hw - .45, hw, abs(ac)); }
+          rdRough = .82 - .12*big;
+        } else if (kd < 1.5){                                    // block paving, running bond 20 × 10 cm
+          vec2 q = p/vec2(.2, .1); float row = floor(q.y); q.x += .5*mod(row, 2.); vec2 f = fract(q), id = floor(q);
+          float j = min(min(f.x, 1. - f.x)*.2, min(f.y, 1. - f.y)*.1), jw = smoothstep(.02, .06, px);
+          c = vec3(.30, .285, .265)*(.9 + .2*rdh(id + seed)); c *= 1. + .3*fine + .1*med + .15*big;
+          c = mix(c*mix(.55, 1., smoothstep(.004, .008, j)), c*.92, jw); rdRough = .85;
+        } else if (kd < 2.5){                                    // concrete slabs 4 × 3.5 m
+          vec2 f = fract(p/vec2(4., 3.5)); float j = min(min(f.x, 1. - f.x)*4., min(f.y, 1. - f.y)*3.5);
+          c = vec3(.36, .355, .34)*(1. + .25*fine + .1*med + .2*big); c *= mix(.7, 1., smoothstep(.01, .02 + px, j)); rdRough = .88;
+        } else if (kd < 3.5){                                    // gravel with soft edges
+          c = vec3(.34, .30, .23)*(1. + .8*fine + .2*med + .2*big); alpha *= smoothstep(0., .45, hw - abs(ac) + .2*med); rdRough = .95;
+        } else if (kd < 4.5){                                    // dirt: two ruts, grass in the middle and at the sides
+          float r = exp(-pow((abs(ac) - min(.75, hw*.45))/.28, 2.)); c = vec3(.2, .14, .085)*(1. + .6*fine + .25*med);
+          vec3 gr = vec3(.12, .16, .06)*(1. + .5*fine + .3*med); c = mix(gr, c, clamp(r*1.4 + .15, 0., 1.));
+          alpha *= clamp(.35 + r, 0., 1.)*smoothstep(0., .3, hw - abs(ac) + .15*med); rdRough = 1.;
+        } else if (kd < 5.5){                                    // setts, 10 cm
+          vec2 f = fract(p/.1); float j = min(min(f.x, 1. - f.x), min(f.y, 1. - f.y))*.1;
+          c = vec3(.16, .155, .15)*(.85 + .3*rdh(floor(p/.1))); c = mix(c*mix(.5, 1., smoothstep(.006, .012, j)), c*.85, smoothstep(.01, .04, px)); rdRough = .8;
+        } else {                                                 // ballast with concrete sleepers every 60 cm
+          c = vec3(.2, .185, .16)*(1. + .9*fine + .2*med);
+          float sl = step(fract(u/.6), .35)*step(abs(ac), 1.3); c = mix(c, vec3(.33, .32, .3)*(1. + .2*fine), sl*(1. - smoothstep(.03, .1, px)));
+          alpha *= smoothstep(0., .5, hw - abs(ac)); rdRough = .95; }
+        if (uSnowR > 0.){                                        // the roads are ploughed: snow at the sides; paths, tracks and car parks stay white
+          float plough = kd < .5 || kd > 4.5 && kd < 5.5 ? smoothstep(hw*.55, hw*.95, abs(ac)) : 1.;
+          float s = clamp(uSnowR*1.3*(plough*.9 + .2 + .25*med) - .1, 0., 1.); c = mix(c, vec3(.82, .84, .88), s); }
+        diffuseColor.rgb = c;
+        diffuseColor.a = alpha*(1. - smoothstep(uFade.x, uFade.y, dd)); }`, 'roads-s1');
+    const mark = decal(new THREE.MeshStandardMaterial({color:0xffffff, roughness:.6, transparent:true, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-14}), `
+      { float ty = floor(vRd.x + .001), u = vRd.w, dd = distance(cameraPosition, vRP), a = 1.;
+        if (ty > 1.5 && ty < 2.5) a = aastep(0., 3. - mod(u, 9.));          // dashed: 3 m line, 6 m gap
+        else if (ty > 2.5 && ty < 3.5) a = aastep(0., .5 - fract(u));        // zebra stripes
+        vec3 c = ty > 3.5 ? vec3(.24, .235, .23) : vec3(.74, .74, .72);
+        a *= .72 + .28*smoothstep(.25, .55, rdn(vRP.xz*2.3));                 // worn paint
+        if (ty > 3.5) rdRough = .35;
+        diffuseColor.rgb = c; diffuseColor.a = a*(1. - uSnowR*.85)*(1. - smoothstep(uFade.x*.75, uFade.y*.8, dd)); }`, 'roads-m1');
+    const solid = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.85}); snowify(solid);
+    return {surf, mark, solid};
+  }
+
+  const _c = new THREE.Vector3();
+  let lastX = 1e9, lastZ = 1e9;
+  function update(force){
+    if (!st.ready) return;
+    const c = camera.position; if (!force && Math.abs(c.x - lastX) < 8 && Math.abs(c.z - lastZ) < 8) return; lastX = c.x; lastZ = c.z;
+    const show = group.visible;
+    for (const T of tiles.values()){ const dx = Math.max(0, Math.abs(c.x - T.cx) - TILE/2), dz = Math.max(0, Math.abs(c.z - T.cz) - TILE/2), d = Math.hypot(dx, dz, Math.max(0, c.y - groundY(T.cx, T.cz)));
+      for (const m of T.meshes){ const v = show && d < m.userData.far; if (m.visible !== v){ m.visible = v; if (m.name === 'roads-k') shadowDirty = true; } } }
+  }
+  async function load(){
+    if (!TERRAIN.ok) return;
+    try { const r = await fetch('gis/streets.json'); if (!r.ok) throw new Error(r.status); build(await r.json()); }
+    catch(e){ console.warn('roads', e); }
+  }
+  return {load, update, st, group};
 })();
 
 /* ---------- neighbouring houses: levels of detail, impostors and quadtree occlusion culling ----------
@@ -4346,7 +4587,7 @@ const GIS = (()=>{
   const GY = -0.215;                                              // the garden's surrounding ground (see buildCity)
   const gY = (x, y)=>groundY(x, y);                               // the ground at a point (TERRAIN)
   const KEY = STORE_KEY + '-gis2';                               // v2: orthophoto on and trees off by default
-  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, lp:false, ls:true, lh:false, open:{}},
+  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, rd:true, lp:false, ls:true, lh:false, open:{}},
     (()=>{ try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch(e){ return {}; } })());
   const save = ()=>{ try { localStorage.setItem(KEY, JSON.stringify(st)); } catch(e){} };
   const byK = Object.fromEntries(CAT.map(c=>[c.k, c]));
@@ -4577,7 +4818,7 @@ const GIS = (()=>{
   let built = false;
   function build3D(){ if (built || !V) return; built = true; buildLamps(); buildFurniture(); apply3D(); shadowDirty = true; }
   function apply3D(){                                            // the village-wide trees (VTREES) took over from the 378 found here around the plot
-    lampG.visible = st.lamps; furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; shadowDirty = true; }
+    lampG.visible = st.lamps; furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); shadowDirty = true; }
   let nightK = -1, sunSig = '', ovLight = 1;
   function updateNight(){
     const sig = sunUI.day + '|' + sunUI.time; if (sig === sunSig) return; sunSig = sig;
@@ -4750,7 +4991,7 @@ const GIS = (()=>{
         if (on) h += `<div class="row gis-sub"><label for="op-${c.k}">Opacity</label><input id="op-${c.k}" type="range" min="0.1" max="1" step="0.05" value="${st.on[c.k]}" data-op="${c.k}">${c.leg ? `<button class="btn gis-legb" data-leg="${c.k}" aria-expanded="false">Legend</button>` : ''}</div>${c.k === 'up25' || c.k === 'up21' ? `<p class="note">${ZONE_CODES}</p>` : ''}<div class="gis-leg" id="leg-${c.k}" hidden></div>`;
         h += `</div>`; }
       h += `</details>`; }
-    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],
+    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],['rd',`Roads, pavements, kerbs and crossings (${VROADS.st.km ? Math.round(VROADS.st.km) + ' km' : '…'})`],
       ['ls','Street names'],['lp','Parcel numbers'],['lh','House numbers']].map(([k, t])=>`<label class="check"><input type="checkbox" data-g3="${k}"${st[k] ? ' checked' : ''}> ${t}</label>`).join('');
     h += `<p class="note">Sources: village map portal Chýně (GisOnline.cz, © TopGis, © Obec Chýně), © ČÚZK (cadastre, RÚIAN, DTM, orthophotos, DMR5G, DMP OK), © CENIA (military surveys), flood zones © MŽP/VÚV. Read in December 2026; the portal itself is always newer.</p>`;
     el.innerHTML = h; wire();
@@ -4803,7 +5044,7 @@ const GIS = (()=>{
     ['o1953', 'o1953', '1953'], ['vm3', 'vm3', '1870s'], ['vm2', 'vm2', '1840s']].filter(([k])=>!k || byK[k]);
   const QUICK_OV = [['parv', ['parv'], 'Parcels'], ['up25', ['up25'], 'Zoning 2025'], ['util', ['ti_voda','ti_kan','ti_plyn','ti_el','ti_kom','prip'], 'Utilities'],
     ['cont', ['relief','cont'], 'Terrain'], ['vb', ['vb'], 'Easements'], ['bpej_o', ['bpej_o'], 'Soil class']].map(q=>[q[0], q[1].filter(k=>byK[k]), q[2]]).filter(q=>q[1].length);
-  const QUICK_3D = [['lamps', 'Street lights'], ['vt', 'Trees'], ['furn', 'Benches & bins']];
+  const QUICK_3D = [['lamps', 'Street lights'], ['vt', 'Trees'], ['rd', 'Roads'], ['furn', 'Benches & bins']];
   const lb = document.createElement('button'); lb.id = 'gislayers'; lb.className = 'gis-lbtn'; lb.type = 'button'; lb.setAttribute('aria-haspopup', 'dialog'); lb.setAttribute('aria-expanded', 'false'); lb.title = 'Map layers';
   lb.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5Z"/><path d="m2.5 12 9.5 5 9.5-5"/><path d="m2.5 16 9.5 5 9.5-5"/></svg><span>Layers</span>`;
   const lp = document.createElement('div'); lp.id = 'gislpop'; lp.className = 'gis-lpop'; lp.hidden = true; lp.setAttribute('role', 'dialog'); lp.setAttribute('aria-label', 'Map layers');
@@ -7037,7 +7278,7 @@ function loop(now){
   const moving = trackMotion(now);
   if (envDirty && now-lastEnv > 250) updateEnv();
   if (!photo && Q().reflect && (reflFace >= 0 || (reflDirty && now-lastRefl > (moving ? 1500 : 600)))) stepReflections();
-  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); stonesLOD(); }
+  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); VROADS.update(); stonesLOD(); }
   GIS.tick(now); XMAS.tick(now);
   renderFrame();
   if (photo && now-photoStatusT > 250){ photoStatusT = now;
@@ -7054,7 +7295,7 @@ mat.lawn.color.setHex(SEASON[ui.season].lawn); setSeason(ui.season, true);
 if (!ownSince) applyCam(DEFAULT_CAM);
 initDone = true;
 document.getElementById('app').classList.remove('booting');
-setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
+setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
 
 /* ---------- start-up ----------
    Compiling shaders is the slowest part of loading. Every program the first frame needs is created up front and

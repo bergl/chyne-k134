@@ -20,6 +20,8 @@ await p.evaluate(([q, TM])=>{ window.__freezeT = 1e6; document.querySelector(`[d
 await sel('#seasonSel', process.env.SEASON || 'summer'); await p.waitForTimeout(1500);
 await p.waitForFunction(()=>!window.__city || window.__city.st.ready, null, {timeout:60000}).catch(()=>console.log('city not ready'));
 await p.waitForFunction(()=>!window.__vt || window.__vt.st.ready, null, {timeout:60000}).catch(()=>console.log('trees not ready'));
+await p.waitForFunction(()=>!window.__vr || window.__vr.st.ready, null, {timeout:90000}).catch(()=>console.log('roads not ready'));
+if (await p.evaluate(()=>!!window.__vr)) console.log('roads', await p.evaluate(()=>JSON.stringify(window.__vr.st)));
 if (await p.evaluate(()=>!!window.__city)) console.log('city', await p.evaluate(()=>JSON.stringify([window.__city.st, window.__vt && window.__vt.st])));
 if (process.env.BASE != null) await p.evaluate((b)=>{ const k = 'chyne-k134-garden-v2-gis2'; }, process.env.BASE);
 if (process.env.BASE != null){ await p.click('#gislayers'); await p.waitForTimeout(300); await p.evaluate((b)=>document.querySelector(`[data-qb="${b}"]`).click(), process.env.BASE); await p.click('#gislayers'); await p.waitForTimeout(1500); }
@@ -34,6 +36,12 @@ const V = [
   ['plot',    {pos:[-30,27,36], tgt:[-8,0,4]}],
   ['pylons',  {pos:[-900,30,180], tgt:[-1010,15,90], rel:1}],
   ['pond',    {pos:[250,40,-150], tgt:[310,0,-243], rel:1}],
+  ['road1',   {pos:[27,1.7,-25], tgt:[26.5,1.2,30], rel:1}],
+  ['road2',   {pos:[140,2,-333], tgt:[180,1,-297], rel:1}],
+  ['xing',    {pos:[-62,6,88], tgt:[-46.9,0,79.2], rel:1}],
+  ['park',    {pos:[255,22,-45], tgt:[286,0,-15], rel:1}],
+  ['front',   {pos:[36,4.5,14], tgt:[12,3,3]}],
+  ['front2',  {pos:[30,1.7,-12], tgt:[24,1.2,20], rel:1}],
 ];
 const only = ONLY ? new Set(ONLY.split(',')) : null;
 for (const [name, v] of V){ if (only && !only.has(name)) continue;

@@ -2789,7 +2789,7 @@ const VROADS = (()=>{
   const st = {ready:false, ways:0, km:0, tiles:0, verts:0, crossings:0, bridges:0, ms:0};
   const TILE = 500, SOLID_FAR = 420, uFade = {value:new THREE.Vector2(260, 480)};
   const K = {asphalt:0, pavers:1, concrete:2, gravel:3, dirt:4, sett:5, ballast:6};
-  const tiles = new Map();
+  const tiles = new Map(); let ways = null;
   const buf = ()=>({p:[], n:[], r:[], i:[]});
   const tileAt = (x, z)=>{ const i = Math.floor(x/TILE), j = Math.floor(z/TILE), key = i + ',' + j; let t = tiles.get(key);
     if (!t){ t = {cx:(i + .5)*TILE, cz:(j + .5)*TILE, s:buf(), m:buf(), k:buf(), meshes:[]}; tiles.set(key, t); } return t; };
@@ -2848,7 +2848,7 @@ const VROADS = (()=>{
   function build(d){
     const t0 = performance.now();
     const dec = a=>{ const out = [[a[0]/10, a[1]/10]]; let x = a[0], z = a[1]; for (let i=2;i+1<a.length;i+=2){ x += a[i]; z += a[i+1]; out.push([x/10, z/10]); } return out; };
-    const W = d.w.map(w=>({c:w[0], s:w[1], hw:w[2]/20, f:w[3], pts:dec(w.slice(4))}));
+    const W = d.w.map(w=>({c:w[0], s:w[1], hw:w[2]/20, f:w[3], pts:dec(w.slice(4))})); ways = W;
     // junctions: road points shared by more than one road (or met twice), with the widest other road there
     const at = new Map(), key = p=>Math.round(p[0]*10) + ',' + Math.round(p[1]*10);
     W.forEach((w, wi)=>{ if (w.c > 6) return; w.pts.forEach((p, i)=>{ const k = key(p); if (!at.has(k)) at.set(k, []); at.get(k).push([wi, i === 0 || i === w.pts.length - 1 ? 1 : 2]); }); });
@@ -3013,7 +3013,7 @@ const VROADS = (()=>{
     try { const r = await fetch('gis/streets.json'); if (!r.ok) throw new Error(r.status); build(await r.json()); }
     catch(e){ console.warn('roads', e); }
   }
-  return {load, update, st, group};
+  return {load, update, st, group, ways:()=>ways};
 })();
 
 /* ================= FENCES, WALLS AND HEDGES round the gardens =================
@@ -3154,6 +3154,131 @@ const VFENCES = (()=>{
     catch(e){ console.warn('fences', e); }
   }
   return {load, update, st, group};
+})();
+
+/* ================= CARS: the parked ones from the orthophoto, and traffic on the roads =================
+   gis/cars.json (tools/city/cars.py): about a thousand parked cars found in the 0.5 m orthophoto – in the estate's parking bays
+   (cadastral parcels of one car where the photo shows one) and along the kerbs and in the car parks – with their heading,
+   size and a colour close to the photo's. Drawn instanced, the nearest 700 within 350 m of the camera.
+   Traffic: 40 cars drive on the right along the OpenStreetMap roads near the camera (about 30 km/h in the streets, 50 on the
+   through roads, 110 on the motorway), turn onto a connected road at each junction, and have their lights on after dusk. */
+const VCARS = (()=>{
+  const group = new THREE.Group(); group.name = 'village-cars'; cityGroup.add(group);
+  const st = {ready:false, parked:0, near:0, moving:0};
+  const NEAR = 300, CAP = 450, NMOVE = 40;
+  const uNight = {value:0};
+  function carGeometry(){                                         // a generic car in unit length, height and width, scaled per instance: x forward, y up, z right
+    const parts = [];
+    const ext = (pts, z0, z1, col, glass, taper, bevel)=>{ const sh = new THREE.Shape(pts.map(([x, y])=>new THREE.Vector2(x, y)));
+      const g = new THREE.ExtrudeGeometry(sh, {depth:z1 - z0 - (bevel ? 2*bevel : 0), bevelEnabled:!!bevel, bevelThickness:bevel || 0, bevelSize:bevel ? bevel*.5 : 0, bevelSegments:1, curveSegments:1});
+      g.translate(0, 0, z0 + (bevel || 0)); const P = g.attributes.position;
+      if (taper) for (let i=0;i<P.count;i++){ const y = P.getY(i), k = taper(y); P.setZ(i, P.getZ(i)*k); }     // narrower towards the top
+      g.computeVertexNormals(); const n = g.attributes.normal, c = new Float32Array(n.count*3);
+      for (let i=0;i<n.count;i++){ const roof = glass && n.getY(i) > .75, v = glass && !roof ? glass : col; c[i*3] = v[0]; c[i*3+1] = v[1]; c[i*3+2] = v[2]; }
+      g.setAttribute('color', new THREE.BufferAttribute(c, 3)); g.deleteAttribute('uv'); g.setAttribute('lit', new THREE.BufferAttribute(new Float32Array(n.count), 1)); parts.push(g); };
+    const W = [1, 1, 1], G = [.04, .045, .055], D = [.1, .1, .11];
+    ext([[-.5, .16], [-.506, .3], [-.5, .5], [-.47, .6], [-.4, .645], [-.2, .655], [.2, .64], [.33, .6], [.45, .54], [.5, .47], [.508, .36], [.5, .16]], -.5, .5, W, null,
+      y=>1 - .06*Math.max(0, (y - .45)/.2), .05);                                                                              // body below the windows
+    ext([[-.43, .62], [-.36, .84], [-.27, .96], [-.1, .995], [.06, .99], [.15, .9], [.3, .62]], -.44, .44, W, G, y=>1 - .2*Math.max(0, (y - .62)/.38));   // cabin: windows, roof in paint
+    ext([[-.512, .12], [-.52, .3], [.52, .3], [.512, .12]], -.485, .485, D);                                                    // bumpers and sills, dark plastic
+    ext([[.5, .33], [.509, .42], [.509, .44], [.5, .47]], -.3, .3, D);                                                          // grille
+    for (const x of [-.31, .31]) for (const z of [-.44, .44]){ const w = new THREE.CylinderGeometry(1, 1, .13, 9); w.rotateX(Math.PI/2); w.scale(.07, .22, 1); w.translate(x, .22, z);
+      w.deleteAttribute('uv'); const c = new Float32Array(w.attributes.position.count*3).fill(.035);
+      for (let i=0;i<w.attributes.position.count;i++) if (Math.abs(w.attributes.normal.getZ(i)) > .9 && Math.hypot((w.attributes.position.getX(i) - x)/.07, (w.attributes.position.getY(i) - .22)/.22) < .7){ c[i*3] = c[i*3+1] = c[i*3+2] = .35; }   // the rims
+      w.setAttribute('color', new THREE.BufferAttribute(c, 3)); w.setAttribute('lit', new THREE.BufferAttribute(new Float32Array(w.attributes.position.count), 1)); parts.push(w); }
+    const lamp = (x, z, col, lit)=>{ const q = new THREE.PlaneGeometry(.17, .06); q.rotateY(x > 0 ? Math.PI/2 : -Math.PI/2); q.translate(x, x > 0 ? .5 : .55, z); q.deleteAttribute('uv');
+      const c = new Float32Array(12); for (let i=0;i<4;i++){ c[i*3] = col[0]; c[i*3+1] = col[1]; c[i*3+2] = col[2]; } q.setAttribute('color', new THREE.BufferAttribute(c, 3));
+      q.setAttribute('lit', new THREE.BufferAttribute(new Float32Array(4).fill(lit), 1)); parts.push(q); };
+    for (const z of [-.33, .33]){ lamp(.503, z, [.85, .85, .8], 1); lamp(-.509, z, [.45, .03, .03], 2); }
+    const g = mergeGeometries(parts.map(p=>p.index ? p.toNonIndexed() : p)); g.computeBoundingSphere(); return g;
+  }
+  function material(moving){
+    const m = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.32, metalness:.35, envMapIntensity:1.2});
+    m.onBeforeCompile = sh=>{ sh.uniforms.uNight = uNight; sh.uniforms.uMove = {value:moving ? 1 : 0};
+      sh.vertexShader = 'attribute float lit;\nvarying float vLit;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vLit = lit;');
+      sh.fragmentShader = 'uniform float uNight, uMove;\nvarying float vLit;\n' + sh.fragmentShader
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        if (vLit > .5 && uMove > .5) totalEmissiveRadiance += (vLit > 1.5 ? vec3(2.5, .12, .08) : vec3(6., 5.6, 4.8))*uNight;`); };
+    m.customProgramCacheKey = ()=>'car' + (moving ? 'm' : 'p'); return m; }
+  const PAL = [0xebebe8, 0xb4b6b9, 0x7a7c7f, 0x2a2c30, 0x233c78, 0x961e20, 0x3c5a3c, 0xc8b996, 0x6e1419, 0x466ea0].map(h=>new THREE.Color(h));
+  let parked = [], geo = null, pim = null, mim = null;
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _p = new THREE.Vector3(), _e = new THREE.Euler(), _c = new THREE.Color();
+  function place(im, i, x, z, a, L, W, H){
+    const y = groundY(x, z), fx = Math.cos(a), fz = Math.sin(a), e = 1.2;
+    const pitch = Math.atan2(groundY(x + fx*e, z + fz*e) - groundY(x - fx*e, z - fz*e), 2*e), roll = -Math.atan2(groundY(x - fz*e, z + fx*e) - groundY(x + fz*e, z - fx*e), 2*e);
+    _e.set(roll, -a, pitch, 'YXZ'); _q.setFromEuler(_e);
+    _p.set(x, y, z); _s.set(L, H, W); _m.compose(_p, _q, _s); im.setMatrixAt(i, _m); }
+  let lastX = 1e9, lastZ = 1e9;
+  function refill(){
+    const c = camera.position; lastX = c.x; lastZ = c.z;
+    const list = []; for (const p of parked){ const d = Math.hypot(p.x - c.x, p.z - c.z); if (d < NEAR) list.push([d, p]); }
+    list.sort((a, b)=>a[0] - b[0]); const n = Math.min(CAP, list.length);
+    for (let i=0;i<n;i++){ const p = list[i][1]; place(pim, i, p.x, p.z, p.a, p.l, p.w, p.h); pim.setColorAt(i, p.col); }
+    pim.count = n; pim.instanceMatrix.needsUpdate = true; if (pim.instanceColor) pim.instanceColor.needsUpdate = true; pim.computeBoundingSphere(); st.near = n;
+    if (Math.hypot(c.x, c.z) < 450) shadowDirty = true; }
+  // traffic
+  let roads = null, at = null; const movers = [];
+  const SPEED = {0:30, 1:14, 2:13.5, 3:11, 4:8.3, 5:5, 6:5};
+  function spawn(m, near){
+    const c = camera.position; let w = null;
+    for (let k=0;k<40;k++){ const cand = roads[Math.floor(Math.random()*roads.length)], p = cand.pts[Math.floor(Math.random()*cand.pts.length)];
+      const d = Math.hypot(p[0] - c.x, p[1] - c.z); if (d < (near ? 650 : 1200) && (Math.random() < cand.wt)){ w = cand; break; } }
+    if (!w) w = roads[Math.floor(Math.random()*roads.length)];
+    m.w = w; m.dir = Math.random() < .5 ? 1 : -1; m.u = Math.random()*w.len; m.v = SPEED[w.c]*(.85 + .3*Math.random()); m.lane = w.c === 0 ? (Math.random() < .7 ? .25 : .75) : .5; }
+  function next(m){                                               // at the end of a road: a connected one, not back the same way, or turn round
+    const end = m.dir > 0 ? m.w.pts[m.w.pts.length - 1] : m.w.pts[0], key = Math.round(end[0]*10) + ',' + Math.round(end[1]*10), list = (at.get(key) || []).filter(o=>o !== m.w && o.c <= 4 && !(o.c === 0 && m.w.c !== 0));
+    if (list.length){ const w = list[Math.floor(Math.random()*list.length)], k0 = Math.round(w.pts[0][0]*10) + ',' + Math.round(w.pts[0][1]*10);
+      if (w.c === 0 && k0 !== key) return spawn(m, true);        // motorway carriageways are one-way
+      m.w = w; m.dir = k0 === key ? 1 : -1; m.u = m.dir > 0 ? 0 : w.len; m.v = SPEED[w.c]*(.85 + .3*Math.random()); return; }
+    if (m.w.c === 0) return spawn(m, true);
+    m.dir = -m.dir; }
+  function pointAt(w, u){ let i = 0; while (i < w.cum.length - 2 && w.cum[i+1] < u) i++;
+    const a = w.pts[i], b = w.pts[i+1], t = (u - w.cum[i])/((w.cum[i+1] - w.cum[i]) || 1); return [a[0] + (b[0] - a[0])*t, a[1] + (b[1] - a[1])*t, Math.atan2(b[1] - a[1], b[0] - a[0])]; }
+  let lastT = 0;
+  function drive(now){
+    if (!mim || !roads) return;
+    const dt = Math.min(.1, (now - lastT)/1000); lastT = now; if (dt <= 0) return;
+    const c = camera.position; let n = 0;
+    for (const m of movers){
+      if (!m.w || Math.hypot(m.x - c.x, m.z - c.z) > 1400) spawn(m, true);
+      m.u += m.v*dt*m.dir;
+      if (m.u > m.w.len || m.u < 0){ next(m); m.u = Math.max(0, Math.min(m.w.len, m.u)); }
+      const [x, z, a] = pointAt(m.w, m.u), hd = m.dir > 0 ? a : a + Math.PI, off = m.w.c === 0 ? m.w.hw*(m.lane*2 - 1) : m.w.hw*m.lane;
+      m.x = x - Math.sin(hd)*off; m.z = z + Math.cos(hd)*off;           // keep right
+      if (m.hd === undefined) m.hd = hd; let dh = hd - m.hd; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); m.hd += dh*Math.min(1, dt*6);
+      place(mim, n, m.x, m.z, m.hd, m.L, m.W, m.H); n++; }
+    mim.count = n; mim.instanceMatrix.needsUpdate = true; mim.computeBoundingSphere(); st.moving = n;
+  }
+  function update(now){
+    if (!st.ready || !group.visible) return;
+    const c = camera.position; if (Math.abs(c.x - lastX) > 15 || Math.abs(c.z - lastZ) > 15) refill();
+    drive(now);
+  }
+  function setRoads(W, junctions){                               // from VROADS: the decoded ways and the junction map
+    roads = W.filter(w=>w.c <= 4 && !(w.f & 1)).map(w=>{ const cum = [0]; for (let i=1;i<w.pts.length;i++) cum.push(cum[i-1] + Math.hypot(w.pts[i][0] - w.pts[i-1][0], w.pts[i][1] - w.pts[i-1][1]));
+      return {pts:w.pts, c:w.c, hw:w.hw, cum, len:cum[cum.length-1], wt:{0:1, 1:.9, 2:.8, 3:.3, 4:.25}[w.c] ?? .2}; }).filter(w=>w.len > 20);
+    at = new Map(); for (const w of roads) for (const p of [w.pts[0], w.pts[w.pts.length - 1]]){ const k = Math.round(p[0]*10) + ',' + Math.round(p[1]*10); if (!at.has(k)) at.set(k, []); at.get(k).push(w); }
+    if (!geo) return;
+    mim = new THREE.InstancedMesh(geo, material(true), NMOVE); mim.castShadow = false; mim.receiveShadow = true; mim.frustumCulled = false; mim.raycast = ()=>{}; mim.name = 'cars-moving';
+    for (let i=0;i<NMOVE;i++){ const kind = Math.random(), m = {L:4 + Math.random()*.9, W:1.75 + Math.random()*.15, H:kind < .25 ? 1.75 : 1.42 + Math.random()*.12, x:1e9, z:1e9};
+      movers.push(m); mim.setColorAt(i, PAL[Math.floor(Math.random()*PAL.length)]); }
+    mim.count = 0; group.add(mim);
+  }
+  async function load(){
+    if (!TERRAIN.ok) return;
+    try { const r = await fetch('gis/cars.json'); if (!r.ok) throw new Error(r.status); const d = await r.json();
+      geo = carGeometry(); st.tris = geo.attributes.position.count/3;
+      parked = d.c.map(([x, z, a, l, w, ci], i)=>{ const h = (i*7919) % 100, h2 = (i*104729) % 100;
+        if (ci === 0 && h2 < 45) ci = h2 < 28 ? 1 : 2;               // the photo's blur turns silver and light grey into white
+        if (ci === 3 && h2 < 25) ci = h2 < 12 ? 9 : 4;                // and dark blue into black
+        return {x:x/10, z:z/10, a:a/1000 + (h % 2 ? Math.PI : 0), l:l/10, w:w/10, h:h < 22 ? 1.72 : 1.42 + (h % 13)/100, col:_c.copy(PAL[ci] || PAL[1]).clone()}; });
+      st.parked = parked.length;
+      pim = new THREE.InstancedMesh(geo, material(false), CAP); pim.castShadow = true; pim.receiveShadow = true; pim.raycast = ()=>{}; pim.name = 'cars-parked'; pim.count = 0; group.add(pim);
+      if (VROADS.ways()) setRoads(VROADS.ways());
+      st.ready = true; refill(); }
+    catch(e){ console.warn('cars', e); }
+  }
+  return {load, update, st, group, uNight, setRoads};
 })();
 
 /* ---------- neighbouring houses: levels of detail, impostors and quadtree occlusion culling ----------
@@ -4712,7 +4837,7 @@ const GIS = (()=>{
   const GY = -0.215;                                              // the garden's surrounding ground (see buildCity)
   const gY = (x, y)=>groundY(x, y);                               // the ground at a point (TERRAIN)
   const KEY = STORE_KEY + '-gis2';                               // v2: orthophoto on and trees off by default
-  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, rd:true, fn:true, lp:false, ls:true, lh:false, open:{}},
+  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, rd:true, fn:true, cars:true, lp:false, ls:true, lh:false, open:{}},
     (()=>{ try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch(e){ return {}; } })());
   const save = ()=>{ try { localStorage.setItem(KEY, JSON.stringify(st)); } catch(e){} };
   const byK = Object.fromEntries(CAT.map(c=>[c.k, c]));
@@ -4912,7 +5037,7 @@ const GIS = (()=>{
       list.forEach((l, i)=>{ dummy.position.set(l.p[0], l.g + l.h - .1, l.p[1]); dummy.rotation.set(0, -l.dir, 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix(); hm.setMatrixAt(i, dummy.matrix);
         const ox = Math.cos(l.dir)*.7, oy = Math.sin(l.dir)*.7, r = l.h*2.6;
         dummy.position.set(l.p[0]+ox, gY(l.p[0]+ox, l.p[1]+oy) + .05, l.p[1]+oy); dummy.rotation.set(0, 0, 0); dummy.scale.set(r, 1, r); dummy.updateMatrix(); pm.setMatrixAt(i, dummy.matrix); });
-      hm.castShadow = true; pm.renderOrder = 6; pm.frustumCulled = false; lampG.add(hm, pm); }
+      hm.castShadow = true; pm.renderOrder = 14; pm.frustumCulled = false; lampG.add(hm, pm); }   // over the roads
   }
   const BIN_COL = {'zelená':0x2f7d3a,'zelený':0x2f7d3a,'modrá':0x2860a8,'žlutá':0xe7c31f,'červená':0xb8322a,'černá':0x2a2d2e,'bílá':0xe8e8e4,'oranžová':0xe07b25,'modro-žlutý':0x4f82b8};
   const WASTE_COL = {'papír':0x2860a8,'plast':0xe7c31f,'sklo':0x2f7d3a,'textil':0xe8e8e4,'koš':0x4a4f52,'koše na psí exkrementy':0xb8322a,'tříděný':0x8a6d3b,'popelnice':0x2a2d2e};
@@ -4943,14 +5068,14 @@ const GIS = (()=>{
   let built = false;
   function build3D(){ if (built || !V) return; built = true; buildLamps(); buildFurniture(); apply3D(); shadowDirty = true; }
   function apply3D(){                                            // the village-wide trees (VTREES) took over from the 378 found here around the plot
-    lampG.visible = st.lamps; furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); VFENCES.group.visible = st.fn; VFENCES.update(true); shadowDirty = true; }
+    lampG.visible = st.lamps; furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); VFENCES.group.visible = st.fn; VFENCES.update(true); VCARS.group.visible = st.cars; shadowDirty = true; }
   let nightK = -1, sunSig = '', ovLight = 1;
   function updateNight(){
     const sig = sunUI.day + '|' + sunUI.time; if (sig === sunSig) return; sunSig = sig;
     const alt = sunPosition(sunDate()).alt, k = THREE.MathUtils.clamp((-alt + 1)/6, 0, 1); if (Math.abs(k - nightK) < .01) return; nightK = k;
     lampMat.na.emissiveIntensity = lampMat.led.emissiveIntensity = 3.2*k; poolMat.na.opacity = .95*k; poolMat.led.opacity = .7*k; poolMat.na.visible = poolMat.led.visible = k > .01;
     ovLight = 1 - .5*k; for (const m of meshes.values()) if (!m.userData.base) m.material.color.setScalar(ovLight);
-    CITY3D.uNight.value = k;
+    CITY3D.uNight.value = k; VCARS.uNight.value = k;
   }
 
   /* ---------- labels: parcel numbers, street names, house numbers, the identified point ---------- */
@@ -5116,7 +5241,7 @@ const GIS = (()=>{
         if (on) h += `<div class="row gis-sub"><label for="op-${c.k}">Opacity</label><input id="op-${c.k}" type="range" min="0.1" max="1" step="0.05" value="${st.on[c.k]}" data-op="${c.k}">${c.leg ? `<button class="btn gis-legb" data-leg="${c.k}" aria-expanded="false">Legend</button>` : ''}</div>${c.k === 'up25' || c.k === 'up21' ? `<p class="note">${ZONE_CODES}</p>` : ''}<div class="gis-leg" id="leg-${c.k}" hidden></div>`;
         h += `</div>`; }
       h += `</details>`; }
-    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],['rd',`Roads, pavements, kerbs and crossings (${VROADS.st.km ? Math.round(VROADS.st.km) + ' km' : '…'})`],['fn',`Garden fences, walls and hedges (${VFENCES.st.km ? Math.round(VFENCES.st.km) + ' km' : '…'})`],
+    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],['rd',`Roads, pavements, kerbs and crossings (${VROADS.st.km ? Math.round(VROADS.st.km) + ' km' : '…'})`],['fn',`Garden fences, walls and hedges (${VFENCES.st.km ? Math.round(VFENCES.st.km) + ' km' : '…'})`],['cars',`Parked cars from the aerial photo (${VCARS.st.parked || '…'}) and traffic`],
       ['ls','Street names'],['lp','Parcel numbers'],['lh','House numbers']].map(([k, t])=>`<label class="check"><input type="checkbox" data-g3="${k}"${st[k] ? ' checked' : ''}> ${t}</label>`).join('');
     h += `<p class="note">Sources: village map portal Chýně (GisOnline.cz, © TopGis, © Obec Chýně), © ČÚZK (cadastre, RÚIAN, DTM, orthophotos, DMR5G, DMP OK), © CENIA (military surveys), flood zones © MŽP/VÚV. Read in December 2026; the portal itself is always newer.</p>`;
     el.innerHTML = h; wire();
@@ -7403,7 +7528,7 @@ function loop(now){
   const moving = trackMotion(now);
   if (envDirty && now-lastEnv > 250) updateEnv();
   if (!photo && Q().reflect && (reflFace >= 0 || (reflDirty && now-lastRefl > (moving ? 1500 : 600)))) stepReflections();
-  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); VROADS.update(); VFENCES.update(); stonesLOD(); }
+  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); VROADS.update(); VFENCES.update(); VCARS.update(now); stonesLOD(); }
   GIS.tick(now); XMAS.tick(now);
   renderFrame();
   if (photo && now-photoStatusT > 250){ photoStatusT = now;
@@ -7420,7 +7545,7 @@ mat.lawn.color.setHex(SEASON[ui.season].lawn); setSeason(ui.season, true);
 if (!ownSince) applyCam(DEFAULT_CAM);
 initDone = true;
 document.getElementById('app').classList.remove('booting');
-setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()).then(()=>VFENCES.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
+setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()).then(()=>VFENCES.load()).then(()=>VCARS.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
 
 /* ---------- start-up ----------
    Compiling shaders is the slowest part of loading. Every program the first frame needs is created up front and

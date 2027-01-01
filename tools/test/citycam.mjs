@@ -42,6 +42,7 @@ const V = [
   ['park',    {pos:[255,22,-45], tgt:[286,0,-15], rel:1}],
   ['front',   {pos:[36,4.5,14], tgt:[12,3,3]}],
   ['front2',  {pos:[30,1.7,-12], tgt:[24,1.2,20], rel:1}],
+  ['carclose',{pos:[27.5,1.6,-22], tgt:[33,0.6,-32], rel:1}],
 ];
 const only = ONLY ? new Set(ONLY.split(',')) : null;
 for (const [name, v] of V){ if (only && !only.has(name)) continue;

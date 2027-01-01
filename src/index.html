@@ -1122,7 +1122,16 @@ renderer.toneMappingExposure = 1.0;
 const scene = new THREE.Scene();
 const skyCol = new THREE.Color(0xc9dbe6);
 scene.background = skyCol.clone();
-scene.fog = new THREE.Fog(skyCol.clone(), 500, 3600);              // the terrain reaches 4 km: haze over the last of it
+scene.fog = new THREE.Fog(skyCol.clone(), 450, 3600);              // the terrain reaches 4 km: haze over the last of it
+// aerial perspective: the haze grows slowly at first and closes in toward the terrain's edge (linear fog made the middle distance milky)
+THREE.ShaderChunk.fog_fragment = `#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+  #else
+    float fogFactor = pow( clamp( ( vFogDepth - fogNear ) / ( fogFar - fogNear ), 0.0, 1.0 ), 1.55 );
+  #endif
+  gl_FragColor.rgb = mix( gl_FragColor.rgb, fogColor, fogFactor );
+#endif`;
 
 const persp = new THREE.PerspectiveCamera(45, 1, 0.2, 4000);
 const ortho = new THREE.OrthographicCamera(-30,30,30,-30,0.1,4000);
@@ -1146,19 +1155,44 @@ scene.add(sun, sun.target);
 /* ---------- sky dome (follows the real sun) and drifting clouds ---------- */
 const sky = new THREE.Mesh(new THREE.SphereGeometry(3000, 48, 24), new THREE.ShaderMaterial({
   side: THREE.BackSide, depthWrite: false, fog: false, toneMapped: false,
-  uniforms: { top:{value:new THREE.Color()}, horizon:{value:new THREE.Color()}, sunDir:{value:new THREE.Vector3(0,1,0)}, sunCol:{value:new THREE.Color()} },
+  uniforms: { top:{value:new THREE.Color()}, horizon:{value:new THREE.Color()}, sunDir:{value:new THREE.Vector3(0,1,0)}, sunCol:{value:new THREE.Color()},
+    uHz:{value:null}, uHzOn:{value:0}, uEyeH:{value:20} },
   vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-  fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; uniform vec3 sunCol; varying vec3 vDir;
+  fragmentShader: `uniform vec3 top; uniform vec3 horizon; uniform vec3 sunDir; uniform vec3 sunCol; uniform sampler2D uHz; uniform float uHzOn; uniform float uEyeH; varying vec3 vDir;
+    float hzh(float p){ return fract(sin(p*12.9898)*43758.5453); }
+    float hzn(float p){ float i = floor(p), f = fract(p); return mix(hzh(i), hzh(i + 1.), f*f*(3. - 2.*f)); }
     void main(){ vec3 d = normalize(vDir); float h = max(d.y, 0.0);
       vec3 col = mix(horizon, top, pow(h, 0.55));
       float s = max(dot(d, normalize(sunDir)), 0.0);
       col += sunCol * (pow(s, 900.0) * 3.0 + pow(s, 12.0) * 0.35);
+      if (uHzOn > .5 && d.y < .03){                                  // the real skyline beyond the terrain: forested ridges and far hills, hazy
+        float th = atan(d.z, d.x); if (th < 0.) th += 6.2831853;
+        float fi = th/6.2831853*1024. - .5, i0 = floor(fi), t = fi - i0, ts = t*t*(3. - 2.*t);
+        float ef = uEyeH < 90. ? clamp((uEyeH - 10.)/80., 0., 1.) : 1. + clamp((uEyeH - 90.)/360., 0., 1.), e0 = min(floor(ef), 1.), et = ef - e0;   // skylines seen from 10, 90 and 450 m
+        float ang = 0.; vec4 q = vec4(0.);
+        for (int k=0;k<2;k++){ float row = (e0 + float(k) + .5)/3.;
+          vec4 a = texture2D(uHz, vec2((mod(i0, 1024.) + .5)/1024., row)), b = texture2D(uHz, vec2((mod(i0 + 1., 1024.) + .5)/1024., row));
+          float wk = k == 0 ? 1. - et : et;
+          ang += wk*mix(atan((a.x - uEyeH)/a.y), atan((b.x - uEyeH)/b.y), ts); q += wk*mix(a, b, t); }   // the angle, not height and distance: no steps where near and far ridges take turns
+        ang += (hzn(th*260.)*.45 + hzn(th*900.)*.35 + hzn(th*3100.)*.2 - .5)*q.z*13./q.y;                // a tree line: crowns up to ~13 m over the ridge
+        float el = asin(clamp(d.y, -1., 1.)), w = fwidth(el);
+        float land = 1. - smoothstep(ang - w, ang + w, el), haze = exp(-q.y/8000.);
+        vec3 far = horizon*mix(vec3(.86, .9, .95), vec3(.5, .58, .66), q.z*.75 + .25);
+        col = mix(col, mix(horizon, far, .25 + .7*haze), land);
+      }
       col += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * (1.5 / 255.0);   // a grain finer than one colour step: no banding in the gradient
       gl_FragColor = vec4(col, 1.0);
       #include <colorspace_fragment>
     }`
 }));
 sky.renderOrder = -1; sky.frustumCulled = false; scene.add(sky);
+// the skyline beyond the 4 km terrain (gis/horizon.json, tools/city/horizon.py): for 1024 directions the ridge that stands highest
+// over the view – its height over the plot's ground, distance and whether forest crowns it – drawn into the sky, hazier with distance
+let HZ_Y0 = -1.3;
+fetch('gis/horizon.json').then(r=>r.ok ? r.json() : null).then(j=>{ if (!j) return;
+  const a = new Float32Array(j.n*4*3); for (let e=0;e<3;e++) for (let i=0;i<j.n;i++){ const k = (e*j.n + i)*4; a[k] = j.h[e][i]/10; a[k+1] = j.d[e][i]*100; a[k+2] = j.f[e][i]/100; a[k+3] = 1; }
+  const t = new THREE.DataTexture(a, j.n, 3, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true;
+  HZ_Y0 = j.alt0 - 378; sky.material.uniforms.uHz.value = t; sky.material.uniforms.uHzOn.value = 1; }).catch(()=>{});
 const SKY = { dayTop:new THREE.Color(0x3b7bd0), dayHor:new THREE.Color(0xcfe2f2), setTop:new THREE.Color(0x2c4f86), setHor:new THREE.Color(0xf4b37c), nightTop:new THREE.Color(0x050b1c), nightHor:new THREE.Color(0x1b2440) };
 const clouds = new THREE.Group(); scene.add(clouds);
 {
@@ -7866,7 +7900,7 @@ function loop(now){
   const frameMs = Math.max(0, now-last), dt = Math.min(.05, frameMs/1000); last = Math.max(last, now);   // the first frame's timestamp can predate the script
   updateStats(now, frameMs); renderer.info.reset();
   if (playing){ sunUI.time += dt*1.2; if (sunUI.time>21.5){ sunUI.time=21.5; playing=false; document.getElementById('s-play').textContent='Play day'; } sTime.value=sunUI.time; updateSun(); }
-  sky.position.copy(camera.position);
+  sky.position.copy(camera.position); sky.material.uniforms.uEyeH.value = camera.position.y - HZ_Y0;
   updateSnow(dt, now); updateFall(dt, now);
   if (!photo) for (const c of clouds.children){ c.position.x += c.userData.speed*dt; if (c.position.x > 1800) c.position.x -= 3600; }
   if (camera===persp && !walk.on) controls.update(); if (camera===ortho) ocontrols.update();

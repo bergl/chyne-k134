@@ -49,6 +49,9 @@ const V = [
   ['roofs2',  {pos:[-48,20,-14], tgt:[-72.4,6,-37.7], rel:1}],
   ['roofs3',  {pos:[-150,60,-260], tgt:[-60,0,-160], rel:1}],
   ['carclose',{pos:[27.5,1.6,-22], tgt:[33,0.6,-32], rel:1}],
+  ['far1',    {pos:[20,25,40], tgt:[800,10,400], rel:1}],
+  ['far2',    {pos:[0,180,0], tgt:[-1500,0,-1200], rel:1}],
+  ['far3',    {pos:[60,3,-20], tgt:[900,30,-600], rel:1}],
 ];
 const only = ONLY ? new Set(ONLY.split(',')) : null;
 for (const [name, v] of V){ if (only && !only.has(name)) continue;

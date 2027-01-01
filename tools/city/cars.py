@@ -157,6 +157,14 @@ for cr in out:
     ang = math.atan2(z1 - z, x1 - x)
     if math.hypot(x, z) > R: continue
     res.append([round(x*10), round(z*10), round(ang*1000), round(min(5.2, max(3.8, cr['a']))*10), round(min(2.0, max(1.7, cr['b']))*10), pal(cr['col'])])
+PITCH = [a['outer'][0] for a in o['areas'] if a['t'].get('leisure') in ('pitch', 'track', 'playground')]
+def in_ring(x, y, ring):
+    c = False
+    for i in range(len(ring)):
+        x1, y1 = ring[i]; x2, y2 = ring[i - 1]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1)*(y - y1)/(y2 - y1) + x1: c = not c
+    return c
+n0 = len(res); res = [r for r in res if not any(in_ring(r[0]/10, r[1]/10, g) for g in PITCH)]; print('cars on pitches and playgrounds dropped:', n0 - len(res))
 dst = os.path.join(REPO, 'gis', 'cars.json'); json.dump({'c': res}, open(dst, 'w'), separators=(',', ':'))
 print(dst, len(res), os.path.getsize(dst))
 # a check picture round the plot

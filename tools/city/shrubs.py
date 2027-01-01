@@ -50,6 +50,15 @@ for ti in range(c0, c1, TILE):
                 ci = int(np.argmin(((PAL - col*.75)**2).sum(1)))
                 x, z = toP(E0 - HALF + (c_ + q0 + .5)*PX, N0 + HALF - (r_ + r0 + .5)*PX)
                 out.append((round(x*10), round(z*10), round(h[r_, c_]*10), round(rad*10), ci))
+# nothing grows on sports pitches: raised spots there are goals, nets or people in the photo
+PITCH = [a['outer'][0] for a in json.load(open('osm.json'))['areas'] if a['t'].get('leisure') in ('pitch', 'track')]
+def in_ring(x, y, ring):
+    c = False
+    for i in range(len(ring)):
+        x1, y1 = ring[i]; x2, y2 = ring[i - 1]
+        if (y1 > y) != (y2 > y) and x < (x2 - x1)*(y - y1)/(y2 - y1) + x1: c = not c
+    return c
+out = [t for t in out if not any(in_ring(t[0]/10, t[1]/10, g) for g in PITCH)]
 out.sort(key=lambda t: (t[1]//500, t[0]))
 flat = []; px_, pz_ = 0, 0
 for k, (x, z, hh, rr, ci) in enumerate(out):

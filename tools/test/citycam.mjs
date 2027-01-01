@@ -21,6 +21,7 @@ await sel('#seasonSel', process.env.SEASON || 'summer'); await p.waitForTimeout(
 await p.waitForFunction(()=>!window.__city || window.__city.st.ready, null, {timeout:60000}).catch(()=>console.log('city not ready'));
 await p.waitForFunction(()=>!window.__vt || window.__vt.st.ready, null, {timeout:60000}).catch(()=>console.log('trees not ready'));
 await p.waitForFunction(()=>!window.__vr || window.__vr.st.ready, null, {timeout:90000}).catch(()=>console.log('roads not ready'));
+await p.waitForFunction(()=>!window.__vlife || window.__vlife.st.ready, null, {timeout:120000}).catch(()=>console.log('life not ready'));
 if (await p.evaluate(()=>!!window.__vr)) console.log('roads', await p.evaluate(()=>JSON.stringify(window.__vr.st)));
 if (await p.evaluate(()=>!!window.__city)) console.log('city', await p.evaluate(()=>JSON.stringify([window.__city.st, window.__vt && window.__vt.st])));
 if (process.env.BASE != null) await p.evaluate((b)=>{ const k = 'chyne-k134-garden-v2-gis2'; }, process.env.BASE);
@@ -50,6 +51,13 @@ const V = [
   ['roofs3',  {pos:[-150,60,-260], tgt:[-60,0,-160], rel:1}],
   ['carclose',{pos:[27.5,1.6,-22], tgt:[33,0.6,-32], rel:1}],
   ['far1',    {pos:[20,25,40], tgt:[800,10,400], rel:1}],
+  ['pitch1',  {pos:[140,14,-440], tgt:[160,0,-418], rel:1}],
+  ['stadium', {pos:[150,60,270], tgt:[205,0,345], rel:1}],
+  ['tennis',  {pos:[130,20,395], tgt:[160,0,425], rel:1}],
+  ['play1',   {pos:[265,6,228], tgt:[277,0,243], rel:1}],
+  ['play2',   {pos:[-35,4,8], tgt:[-25.4,0,17.1], rel:1}],
+  ['smoke',   {pos:[58,16,-82], tgt:[96,11,-38]}],
+  ['birds',   {pos:[300,8,-180], tgt:[420,45,-260], rel:1}],
   ['far2',    {pos:[0,180,0], tgt:[-1500,0,-1200], rel:1}],
   ['far3',    {pos:[60,3,-20], tgt:[900,30,-600], rel:1}],
 ];

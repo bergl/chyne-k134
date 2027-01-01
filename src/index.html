@@ -2508,6 +2508,7 @@ const cityGroup = new THREE.Group(); scene.add(cityGroup);
    left out: the houses above draw them. The walls follow the roof edge (gable ends), with a window every 4.5 m per 3 m storey.
    Drawn as one merged mesh per 600 m tile, culled by the view. */
 const CITY3D = (()=>{
+  const chimneys = [];                                            // x, y of the top, z, seed per chimney: smoke rises from some of them in the cold months (VLIFE)
   const WALLS = {                                                 // plaster colours by kind of building (sRGB)
     0:[0xeae6dc,0xe4dccb,0xd9d3c6,0xf1ede4,0xcfc8b8], 1:[0xf4f3f0,0xf2efe8,0xeeeeeb,0xe6e5e1,0xdcdbd7,0xf3f1ec,0xebe8e2,0xece4d2,0xf0e6cf,0xe8dcc0,0xe6d2b0,0xcfd2cc,0xc9c7c2,0xf1ede4],   // mostly white and light grey, some cream and ochre
     2:[0xb9b6ae,0xcac5ba,0x9c9a94,0xd6d0c4], 3:[0xc9ccce,0xb7bcc0,0xdedfdd,0xa9b0b4,0xd2cfc6], 4:[0xd8ccb2,0xc9b796,0xb8a68a,0xe0d6c2,0xa98d6c],
@@ -2724,6 +2725,7 @@ const CITY3D = (()=>{
       // a chimney on about half of the pitched family houses: near the ridge, brick, render or dark grey, with a cap
       if (pitched && (h.t === 1 || h.t === 0) && (r >> 13) % 100 < 50 && h.no >= 4){
         const hx = px(hiV), hz = pz(hiV), x0 = hx + (cx - hx)*.3, z0 = hz + (cz - hz)*.3, yT = yg + zmax + .6 + (r % 5)*.08, yB = yg + zmax - 1.2;
+        chimneys.push(x0, yT + .1, z0, (r >> 17) % 1000/1000);
         let ex = 1, ez = 0, best = 0; for (const sd_ of sides) if (sd_.L > best){ best = sd_.L; ex = -sd_.nz; ez = sd_.nx; }
         const hw = .28 + .06*((r >> 5) % 3), cc = (r >> 15) % 10 < 4 ? tmp.setRGB(.42, .2, .14) : (r >> 15) % 10 < 8 ? tmp.copy(wall) : tmp.setRGB(.2, .2, .21);
         const cor = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b])=>[x0 + (ex*a - ez*b)*hw, z0 + (ez*a + ex*b)*hw]);
@@ -2766,7 +2768,7 @@ const CITY3D = (()=>{
     try { const [b, sj, so] = await Promise.all([unpack('gis/city.json'), js('gis/streets.json'), js('gis/solar.json')]); build(b, sj, so); }
     catch(e){ console.warn('village buildings', e); }
   }
-  return {load, st, group, material, roofMaterial, uNight};
+  return {load, st, group, material, roofMaterial, uNight, chimneys};
 })();
 /* ================= THE VILLAGE'S TREES: 22 000 trees measured from the air =================
    gis/trees.json (packed trees.bin), made offline: canopy height = ČÚZK surface model DMP OK (0.5 m) − today's ground, buildings and power lines
@@ -3659,6 +3661,224 @@ const VGRASS = (()=>{
         im = new THREE.InstancedMesh(geo, mat, CAP); im.count = 0; im.receiveShadow = true; im.castShadow = false; im.frustumCulled = false; im.raycast = ()=>{}; im.setColorAt(0, col.set(0)); group.add(im);
         st.ready = true; } catch(e){ console.warn('grass', e); } res(); };
       img.onerror = ()=>res(); img.src = 'gis/r/ground_aux.png'; });
+  }
+  return {load, update, st, group};
+})();
+
+/* ================= SPORTS PITCHES AND PLAYGROUNDS (gis/leisure.json, tools/city/leisure.py from OpenStreetMap) =================
+   Each pitch is a surface draped on the ground – grass with mowing stripes, artificial turf, clay, hard court, sand or tartan – with
+   the lines of its sport drawn in the shader (football, tennis, basketball, volleyball, running track; multi-use courts get
+   basketball lines), and its goals, nets, hoops and, round tennis courts, a chain-link fence. Playgrounds get swings, slides,
+   play towers, see-saws, spring riders and sandpits on free spots of their area. */
+const VLEIS = (()=>{
+  const group = new THREE.Group(); group.name = 'village-leisure'; cityGroup.add(group);
+  const st = {ready:false, pitches:0, play:0};
+  // one box (or cylinder) of a piece, placed in the piece's frame, with its colour: merged afterwards
+  const part = (list, geo, x, y, z, col, rx = 0, ry = 0, rz = 0)=>{ const g = geo.clone(); g.rotateX(rx); g.rotateZ(rz); g.rotateY(ry); g.translate(x, y, z);
+    const n = g.attributes.position.count, c = new Float32Array(n*3), cc = new THREE.Color(col); for (let i=0;i<n;i++){ c[i*3] = cc.r; c[i*3+1] = cc.g; c[i*3+2] = cc.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(c, 3)); list.push(g.index ? g.toNonIndexed() : g); };
+  const B = (sx, sy, sz)=>new THREE.BoxGeometry(sx, sy, sz), C = (r, h, s = 8)=>new THREE.CylinderGeometry(r, r, h, s);
+  const merge = (list, keepUv)=>{ for (const g of list){ for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'color'].concat(keepUv ? ['uv'] : []).includes(k)) g.deleteAttribute(k); } return mergeGeometries(list); };
+  // ---- playground equipment, each around its own origin on the ground ----
+  const WOOD = 0x8a6440, RED = 0xc8402e, YEL = 0xe8b82a, BLU = 0x2f6fb4, GRN = 0x3d8a3e, STEEL = 0x8b9196, SAND = 0xd9c79a;
+  const EQUIP = {
+    swing(){ const L = []; for (const s of [-1, 1]) for (const k of [-1, 1]) part(L, C(.06, 2.5), s*1.7, 1.2, k*.55, WOOD, k*.23, 0, 0);
+      part(L, C(.07, 3.6), 0, 2.35, 0, WOOD, 0, 0, Math.PI/2);
+      for (const s of [-.75, .75]){ part(L, B(.02, 1.9, .02), s - .2, 1.35, 0, STEEL); part(L, B(.02, 1.9, .02), s + .2, 1.35, 0, STEEL); part(L, B(.5, .05, .22), s, .42, 0, s < 0 ? RED : BLU); }
+      return merge(L); },
+    slide(){ const L = []; for (const a of [-.6, .6]) for (const b of [-.6, .6]) part(L, B(.1, 2.6, .1), a, 1.3, b, WOOD);
+      part(L, B(1.3, .08, 1.3), 0, 1.4, 0, WOOD); part(L, B(1.45, .6, .05), 0, 1.75, -.66, WOOD); part(L, B(.05, .6, 1.3), -.66, 1.75, 0, WOOD);
+      const roof = new THREE.ConeGeometry(1.05, .7, 4); part(L, roof, 0, 2.95, 0, RED, 0, Math.PI/4, 0);
+      part(L, B(2.9, .05, .5), 1.85, .72, 0, YEL, 0, 0, -.5); part(L, B(2.9, .25, .04), 1.85, .85, .25, YEL, 0, 0, -.5); part(L, B(2.9, .25, .04), 1.85, .85, -.25, YEL, 0, 0, -.5);
+      for (let i=0;i<5;i++) part(L, B(.05, .05, .5), -.2 - i*.2, .25 + i*.28, .9, WOOD);      // ladder rungs
+      part(L, B(.06, 1.6, .06), -.1, .7, 1.15, WOOD, .35, 0, 0); part(L, B(.06, 1.6, .06), -1.1 + .3, .7, 1.15, WOOD, .35, 0, 0);
+      return merge(L); },
+    tower(){ const L = []; for (const a of [-.9, .9]) for (const b of [-.9, .9]) part(L, B(.12, 3.1, .12), a, 1.55, b, WOOD);
+      part(L, B(1.9, .1, 1.9), 0, 1.2, 0, WOOD); for (const s of [-1, 1]){ part(L, B(1.9, .5, .05), 0, 1.5, s*.95, GRN); part(L, B(.05, .5, 1.9), s*.95, 1.5, 0, s < 0 ? GRN : WOOD); }
+      part(L, B(2.3, .06, 1.35), 0, 2.9, .5, RED, .72, 0, 0); part(L, B(2.3, .06, 1.35), 0, 2.9, -.5, RED, -.72, 0, 0);
+      for (let i=0;i<6;i++) part(L, C(.03, 1.8), -1.5, .2 + i*.2, 0, STEEL, Math.PI/2);        // a climbing net of bars on one side
+      part(L, B(.06, 1.3, .06), -1.5, .65, .9, WOOD); part(L, B(.06, 1.3, .06), -1.5, .65, -.9, WOOD);
+      return merge(L); },
+    seesaw(){ const L = []; part(L, B(.3, .5, .3), 0, .25, 0, STEEL); part(L, B(3.4, .07, .28), 0, .52, 0, BLU, 0, 0, .12);
+      for (const s of [-1.5, 1.5]) part(L, B(.05, .3, .5), s, .68 + s*.08, 0, YEL, 0, 0, .12); return merge(L); },
+    riders(){ const L = []; const shape = (x, z, col)=>{ part(L, C(.08, .45), x, .22, z, STEEL); part(L, B(.7, .35, .25), x, .62, z, col); part(L, B(.22, .4, .22), x + .3, .9, z, col); part(L, B(.3, .05, .3), x, .82, z, 0x333333); };
+      shape(-.9, 0, RED); shape(.9, .4, GRN); return merge(L); },
+    sandpit(){ const L = []; for (const s of [-1, 1]){ part(L, B(3.2, .3, .16), 0, .15, s*1.52, WOOD); part(L, B(.16, .3, 3.2), s*1.52, .15, 0, WOOD); }
+      part(L, B(2.9, .16, 2.9), 0, .08, 0, SAND); return merge(L); },
+    carousel(){ const L = []; part(L, C(1.1, .08, 18), 0, .35, 0, BLU); part(L, C(.08, 1, 8), 0, .55, 0, STEEL); part(L, C(.3, .3, 10), 0, .12, 0, STEEL);
+      for (let i=0;i<4;i++){ const a = i*Math.PI/2; part(L, B(.04, .6, .04), Math.cos(a)*.8, .68, Math.sin(a)*.8, YEL); part(L, B(.04, .04, 1.6), Math.cos(a)*.4, .98, Math.sin(a)*.4, YEL, 0, -a + Math.PI/2, 0); }
+      return merge(L); },
+  };
+  const KINDS = ['slide', 'swing', 'tower', 'sandpit', 'seesaw', 'riders', 'carousel'];
+  // ---- the court surfaces: a draped grid per pitch, lines drawn in the shader ----
+  const surfMat = new THREE.MeshStandardMaterial({roughness:.92, polygonOffset:true, polygonOffsetFactor:-4, polygonOffsetUnits:-12});
+  surfMat.onBeforeCompile = sh=>{
+    sh.vertexShader = 'attribute vec2 aQ; attribute vec4 aP; varying vec2 vQ; varying vec4 vP;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n vQ = aQ; vP = aP;');
+    sh.fragmentShader = `varying vec2 vQ; varying vec4 vP;
+      float lnW(float d, float w){ float f = fwidth(d)*.9; return 1. - smoothstep(w*.5 - f, w*.5 + f, abs(d)); }
+      float lh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7)))*43758.5453); }
+      float lno(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3. - 2.*f); return mix(mix(lh(i), lh(i + vec2(1, 0)), f.x), mix(lh(i + vec2(0, 1)), lh(i + vec2(1, 1)), f.x), f.y); }
+      float rectL(vec2 q, vec2 h, float w){ vec2 d = abs(q) - h; return max(lnW(d.x, w)*step(d.y, w*.5), lnW(d.y, w)*step(d.x, w*.5)); }
+      ` + sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
+      { vec2 q = vQ; float L = vP.x, W = vP.y, sp = vP.z, su = vP.w, m = 0., inC = 1., cut = 0.;
+        vec3 sc = su < .5 ? vec3(.33, .46, .25)*(1. + .07*sign(sin(q.x*.6283))) : su < 1.5 ? vec3(.27, .44, .25) : su < 2.5 ? vec3(.63, .33, .21) : su < 3.5 ? (sp > 1.5 && sp < 2.5 ? vec3(.19, .36, .5) : vec3(.27, .43, .33)) : su < 4.5 ? vec3(.8, .71, .53) : vec3(.6, .24, .17);
+        vec3 oc = su > 2.5 && su < 3.5 ? vec3(.3, .48, .36) : sc;                                           // the run-off round a hard court
+        if (sp < .5 || (sp > 2.5 && sp < 3.5)){                                                              // basketball (multi-use courts too)
+          float s = min(1., min((L - 1.)/28., (W - 1.)/15.)), w = .07/s; vec2 c = q/s, ca = vec2(abs(c.x), c.y), b = ca - vec2(12.425, 0.);
+          inC = step(abs(c.x), 14.)*step(abs(c.y), 7.5);
+          m = rectL(c, vec2(14., 7.5), w) + lnW(c.x, w)*step(abs(c.y), 7.5) + lnW(length(c) - 1.8, w)
+            + lnW(length(b) - 6.75, w)*step(b.x, 0.)*step(abs(c.y), 6.6) + lnW(abs(c.y) - 6.6, w)*step(0., b.x)*step(ca.x, 14.)
+            + rectL(ca - vec2(11.1, 0.), vec2(2.9, 2.45), w) + lnW(length(ca - vec2(8.2, 0.)) - 1.8, w)*step(ca.x, 8.2);
+        } else if (sp < 1.5){                                                                                // football
+          vec2 h = vec2(L, W)*.5 - .8; vec2 qa = vec2(abs(q.x), q.y); float w = .12;
+          float pd = min(16.5, L*.16), pw = min(20.15, W*.3), gd = min(5.5, L*.055), gw = min(9.15, W*.14);
+          m = rectL(q, h, w) + lnW(q.x, w)*step(abs(q.y), h.y) + lnW(length(q) - min(9.15, W*.14), w)
+            + rectL(qa - vec2(h.x - pd*.5, 0.), vec2(pd*.5, pw), w) + rectL(qa - vec2(h.x - gd*.5, 0.), vec2(gd*.5, gw), w)
+            + (1. - smoothstep(.1, .14, length(qa - vec2(h.x - min(11., L*.1), 0.))));
+        } else if (sp < 2.5){                                                                                // tennis
+          float s = min(1., min((L - 1.)/23.77, (W - 1.)/10.97)), w = .07/s; vec2 c = q/s;
+          inC = step(abs(c.x), 11.885)*step(abs(c.y), 5.485);
+          m = rectL(c, vec2(11.885, 5.485), w) + lnW(abs(c.y) - 4.115, w)*step(abs(c.x), 11.885) + lnW(abs(c.x) - 6.4, w)*step(abs(c.y), 4.115) + lnW(c.y, w)*step(abs(c.x), 6.4);
+        } else if (sp < 4.5){                                                                                // volleyball
+          float s = min(1., min((L - 1.)/18., (W - 1.)/9.)), w = .06/s; vec2 c = q/s;
+          inC = step(abs(c.x), 9.)*step(abs(c.y), 4.5);
+          m = rectL(c, vec2(9., 4.5), w) + lnW(c.x, w)*step(abs(c.y), 4.5) + lnW(abs(c.x) - 3., w)*step(abs(c.y), 4.5);
+        } else {                                                                                             // running track: an oval of six lanes, or straight lanes
+          if (L/W < 2.8 && L > 60.){ float R = W*.5 - .3, S = max(0., L*.5 - W*.5), dd = length(vec2(max(abs(q.x) - S, 0.), q.y)), tw = 6.*1.22;
+            cut = step(R, dd); inC = step(R - tw, dd); float lu = (R - dd)/1.22;
+            m = inC*lnW((fract(lu + .5) - .5)*1.22, .05); oc = vec3(.3, .47, .2)*(1. + .06*sign(sin(q.x*.6283)));
+          } else { float lu = (q.y + W*.5)/1.22; m = lnW((fract(lu + .5) - .5)*1.22, .05); }
+        }
+        if (cut > .5) discard;
+        float wear = lno(q*.35)*.6 + lno(q*1.7)*.4, lw = su < 1.5 ? .16 : su < 2.5 ? .12 : .07;                  // worn patches: grass and clay the most, the goal mouths and baselines
+        vec3 base = pow(mix(oc, sc, inC)*(1. - lw*.5 + lw*wear), vec3(2.2));                                  // the colours above are sRGB: the shader works in linear light
+        diffuseColor.rgb = mix(base, vec3(.8), clamp(m, 0., 1.)*(.8 + .12*wear)); }`); };
+  surfMat.customProgramCacheKey = ()=>'vleis-surf';
+  function build(j){
+    const P = [], Q = [], A = [], I = [], solid = [], nets = [];
+    const rot = (x, z, a)=>[x*Math.cos(a) - z*Math.sin(a), x*Math.sin(a) + z*Math.cos(a)];
+    j.pitches.forEach(([cx, cz, L, W, ang, sp, su], pi)=>{
+      const nx = Math.max(2, Math.ceil(L/3)), nz = Math.max(2, Math.ceil(W/3)), base = P.length/3, lift = .04 + pi*.004;   // later (smaller) pitches lie over the larger ones
+      for (let i=0;i<=nx;i++) for (let k=0;k<=nz;k++){ const u = -L/2 + L*i/nx, v = -W/2 + W*k/nz, [dx, dz] = rot(u, v, ang), x = cx + dx, z = cz + dz;
+        P.push(x, groundY(x, z) + lift, z); Q.push(u, v); A.push(L, W, sp, su); }
+      for (let i=0;i<nx;i++) for (let k=0;k<nz;k++){ const a = base + i*(nz + 1) + k, b = a + nz + 1; I.push(a, a + 1, b, b, a + 1, b + 1); }
+      // goals, nets, hoops in the pitch's frame: u along the length, v across
+      const local = [], ln = [];
+      const goal = (u0, gw, gh, dir)=>{ part(local, C(.06, gh), u0, gh/2, -gw/2, 0xf2f2f2); part(local, C(.06, gh), u0, gh/2, gw/2, 0xf2f2f2); part(local, C(.06, gw + .12), u0, gh, 0, 0xf2f2f2, Math.PI/2);
+        ln.push([u0 + dir*.6, gh*.55, 0, 1.2, gh*1.02, gw, 0]); };
+      const hoop = (u0, dir)=>{ part(local, B(.14, 3.4, .14), u0 + dir*1.1, 1.7, 0, 0x3a3f44); part(local, B(1.1, .1, .1), u0 + dir*.55, 3.35, 0, 0x3a3f44);
+        part(local, B(.05, 1.05, 1.8), u0, 3.45, 0, 0xf0f0f0); part(local, new THREE.TorusGeometry(.23, .02, 4, 12), u0 - dir*.3, 3.05, 0, 0xd8581c, Math.PI/2); };
+      if (sp === 1){ const gw = L > 80 ? 7.32 : L > 45 ? 5 : 3, gh = L > 80 ? 2.44 : 2; goal(-L/2 + .8, gw, gh, -1); goal(L/2 - .8, gw, gh, 1); }
+      else if (sp === 2){ const s = Math.min(1, (L - 1)/23.77, (W - 1)/10.97), hw = 6.4*s;
+        part(local, C(.04, 1.07), 0, .535, -hw, 0x2d4a3a); part(local, C(.04, 1.07), 0, .535, hw, 0x2d4a3a); part(local, B(.03, .06, hw*2), 0, .93, 0, 0xf4f4f4);
+        ln.push([0, .47, 0, .02, .9, hw*2, 0]);
+      } else if (sp === 0 || sp === 3){ const s = Math.min(1, (L - 1)/28, (W - 1)/15); hoop(-14*s - .2, -1); hoop(14*s + .2, 1);
+        if (sp === 0){ goal(-14*s, 3, 2, -1); goal(14*s, 3, 2, 1); } }
+      else if (sp === 4){ const s = Math.min(1, (L - 1)/18, (W - 1)/9), hw = 5.5*s; part(local, C(.05, 2.55), 0, 1.27, -hw, STEEL); part(local, C(.05, 2.55), 0, 1.27, hw, STEEL); ln.push([0, 1.93, 0, .02, 1, hw*2, 0]); }
+      addNets(ln, local, cx, cz, ang);
+    });
+    for (const [cx, cz, L, W, ang] of j.fences || []){ const ln = [], local = [];                              // chain-link round tennis courts and clubs
+      for (const [u, v, len, a] of [[0, -W/2, L, 0], [0, W/2, L, 0], [-L/2, 0, W, 1], [L/2, 0, W, 1]]) ln.push([u, 1.8, v, a ? .02 : len, 3.6, a ? len : .02, 1]);
+      addNets(ln, local, cx, cz, ang); }
+    function addNets(ln, local, cx, cz, ang){
+      const y0 = groundY(cx, cz), m4 = new THREE.Matrix4().makeRotationY(-ang).setPosition(cx, y0, cz);
+      for (const g of local){ g.applyMatrix4(m4); solid.push(g); }
+      for (const [u, y, v, sx, sy, sz, fence] of ln){ const g = new THREE.BoxGeometry(sx, sy, sz); const uv = g.attributes.uv, p = g.attributes.position, nn = g.attributes.normal;
+        for (let i=0;i<uv.count;i++){ const ax = Math.abs(nn.getX(i)) > .5; uv.setXY(i, ((ax ? p.getZ(i) : p.getX(i)) + 50)/(fence ? .08 : .12), (p.getY(i) + 5)/(fence ? .08 : .12)); }
+        g.translate(u, y, v); const n = g.attributes.position.count, c = new Float32Array(n*3).fill(fence ? .24 : .95); if (fence) for (let i=0;i<n;i++){ c[i*3] = .16; c[i*3+1] = .3; c[i*3+2] = .22; }
+        g.setAttribute('color', new THREE.BufferAttribute(c, 3)); g.applyMatrix4(m4); nets.push(g.index ? g.toNonIndexed() : g);
+        if (fence){ for (const e of [-1, 1]){ const pg = new THREE.CylinderGeometry(.04, .04, 3.7, 6); const long = sx > sz, len = long ? sx : sz;
+          for (let t=-len/2;t<=len/2 + .01;t+=3){ const q = pg.clone(); q.translate(u + (long ? t : 0), 1.85, v + (long ? 0 : t)); const nc = q.attributes.position.count, cc = new Float32Array(nc*3); for (let i=0;i<nc;i++){ cc[i*3] = .16; cc[i*3+1] = .28; cc[i*3+2] = .2; }
+            q.setAttribute('color', new THREE.BufferAttribute(cc, 3)); q.applyMatrix4(m4); solid.push(q.index ? q.toNonIndexed() : q); } break; } }
+      }
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('aQ', new THREE.Float32BufferAttribute(Q, 2)); g.setAttribute('aP', new THREE.Float32BufferAttribute(A, 4)); g.setIndex(I); g.computeVertexNormals();
+    const surf = new THREE.Mesh(g, surfMat); surf.receiveShadow = true; surf.renderOrder = 12; surf.raycast = ()=>{}; group.add(surf);
+    if (solid.length){ const sm = new THREE.Mesh(merge(solid), new THREE.MeshStandardMaterial({vertexColors:true, roughness:.6, metalness:.2})); sm.castShadow = sm.receiveShadow = true; sm.raycast = ()=>{}; group.add(sm); }
+    if (nets.length){ const cv = document.createElement('canvas'); cv.width = cv.height = 32; const c2 = cv.getContext('2d'); c2.strokeStyle = '#fff'; c2.lineWidth = 3;
+      c2.beginPath(); c2.moveTo(0, 0); c2.lineTo(32, 32); c2.moveTo(32, 0); c2.lineTo(0, 32); c2.stroke(); const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 4;
+      const ng = merge(nets, true);
+      const nm = new THREE.Mesh(ng, new THREE.MeshStandardMaterial({vertexColors:true, alphaMap:t, transparent:false, alphaTest:.35, side:THREE.DoubleSide, roughness:.8})); nm.raycast = ()=>{}; group.add(nm); }
+    st.pitches = j.pitches.length;
+    // playgrounds
+    const geos = Object.fromEntries(KINDS.map(k=>[k, EQUIP[k]()])), spots = Object.fromEntries(KINDS.map(k=>[k, []]));
+    j.playgrounds.forEach(([px, pz, list], pi)=>{ list.forEach(([x, z], i)=>{ const k = KINDS[(i + pi*3) % KINDS.length]; spots[k].push([x, z, ((pi*7 + i*3) % 12)*.5236]); }); });
+    const mat = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.7, metalness:.05}), d = new THREE.Object3D();
+    for (const k of KINDS){ const S = spots[k]; if (!S.length) continue; const im = new THREE.InstancedMesh(geos[k], mat, S.length);
+      S.forEach(([x, z, r], i)=>{ d.position.set(x, groundY(x, z), z); d.rotation.set(0, r, 0); d.updateMatrix(); im.setMatrixAt(i, d.matrix); });
+      im.castShadow = im.receiveShadow = true; im.raycast = ()=>{}; group.add(im); st.play += S.length; }
+  }
+  function load(){ if (!TERRAIN.ok) return Promise.resolve();
+    return fetch('gis/leisure.json').then(r=>r.ok ? r.json() : null).then(j=>{ if (j){ build(j); st.ready = true; } }).catch(e=>console.warn('leisure', e)); }
+  return {load, st, group};
+})();
+
+/* ================= LIFE: chimney smoke and birds =================
+   Smoke: from the chimneys CITY3D put on family houses – about a third of them in winter, a sixth in autumn, a few on spring mornings
+   and evenings, none in summer – soft puffs that rise and drift with the wind (Wind slider; prevailing WSW, so toward ENE), all
+   moved on the GPU. Birds: a few flocks of rooks and starlings wheeling over the fields and pigeons over the village by day,
+   their wings flapping, also all on the GPU. */
+const VLIFE = (()=>{
+  const group = new THREE.Group(); group.name = 'village-life'; cityGroup.add(group);
+  const st = {ready:false, chimneys:0, birds:0};
+  const uT = {value:0}, uFrac = {value:0}, uCol = {value:new THREE.Color(.8, .8, .82)}, uWindK = {value:.45}, uDay = {value:1};
+  const phi = (75 - SITE.xAz)*Math.PI/180, uDir = {value:new THREE.Vector2(Math.cos(phi), Math.sin(phi))};   // the drift: toward azimuth 75°
+  const PUFFS = 7;
+  const smokeMat = new THREE.ShaderMaterial({transparent:true, depthWrite:false, fog:false,
+    uniforms:{uT, uFrac, uCol, uWindK, uDir},
+    vertexShader:`attribute vec4 aC; uniform float uT, uFrac, uWindK; uniform vec2 uDir; varying vec2 vUv; varying float vA;
+      void main(){ float k = floor(aC.w), sd = fract(aC.w);
+        float age = fract(uT/(11. + sd*5.) + k/${PUFFS}. + sd*3.7);
+        float wk = .25 + uWindK*1.6, rise = (1.6 - uWindK)*(age*5. + sqrt(age)*1.8);
+        vec3 p = aC.xyz + vec3(uDir.x, 0., uDir.y)*age*wk*9. + vec3(0., rise, 0.) + vec3(sin(uT*.5 + k*1.7 + sd*20.), 0., cos(uT*.43 + k*2.3 + sd*9.))*age*.9;
+        float size = 1.1 + age*(5.5 + uWindK*2.);
+        vec4 mv = modelViewMatrix*vec4(p, 1.); mv.xy += position.xy*size; gl_Position = projectionMatrix*mv;
+        vUv = uv; vA = smoothstep(0., .05, age)*pow(1. - age, 1.25)*step(fract(sd*7.31), uFrac); if (vA < .002) gl_Position = vec4(2., 2., 2., 1.); }`,
+    fragmentShader:`uniform vec3 uCol; varying vec2 vUv; varying float vA;
+      void main(){ vec2 q = vUv - .5; float r = length(q)*2.*(1. + .12*sin(atan(q.y, q.x)*3. + vA*40.));
+        float a = pow(1. - smoothstep(0., 1., r), 1.4)*vA*.7; if (a < .004) discard; gl_FragColor = vec4(uCol, a);
+        #include <colorspace_fragment>
+      }`});
+  // birds: a V of two wings, flapping in the shader; each instance: flock centre, radius, speed, phase and its place in the flock
+  const birdGeo = (()=>{ const g = new THREE.BufferGeometry(); const P = [0, 0, .12,  -.42, .04, -.05,  0, 0, -.12,   0, 0, .12,  0, 0, -.12,  .42, .04, -.05,   0, 0, .16,  -.05, 0, -.2,  .05, 0, -.2];
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(27).fill(0).map((_, i)=>i % 3 === 1 ? 1 : 0), 3)); return g; })();
+  const birdMat = new THREE.MeshLambertMaterial({color:0x1d1e20, side:THREE.DoubleSide});
+  birdMat.onBeforeCompile = sh=>{ sh.uniforms.uT = uT; sh.uniforms.uDay = uDay;
+    sh.vertexShader = 'attribute vec4 aB; attribute vec4 aO; uniform float uT; uniform float uDay;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float ph = aO.w, sp = aB.w, R = aB.z;
+      float wob = sin(uT*.13 + ph)*.35;                                                    // the flock's loop breathes and drifts
+      float ang = uT*sp/R + ph*.02, Rr = R*(1. + .25*sin(uT*.07 + ph*.01));
+      vec3 c = vec3(aB.x + cos(ang)*Rr, 0., aB.y + sin(ang)*Rr*(.7 + .3*cos(uT*.05)));
+      vec3 fwd = normalize(vec3(-sin(ang), 0., cos(ang)*(.7 + .3*cos(uT*.05))))*sign(sp), side = vec3(fwd.z, 0., -fwd.x);
+      vec3 off = aO.xyz + vec3(sin(uT*.9 + ph*3.1), sin(uT*.7 + ph*1.9)*.6, cos(uT*.8 + ph*2.3))*1.4;
+      float flap = sin(uT*(9. + fract(ph)*4.) + ph*6.)*step(.35, fract(uT*.11 + ph*.37));   // flap, then glide
+      vec3 lp = transformed*1.6; lp.y += flap*abs(lp.x)*.9;
+      transformed = c + off + side*lp.x + vec3(0., lp.y, 0.) + fwd*lp.z + vec3(0., wob*3., 0.);
+      transformed.y *= 1.; if (uDay < .05) transformed = vec3(0., -1e4, 0.);`); };
+  birdMat.customProgramCacheKey = ()=>'vlife-birds';
+  function load(){
+    if (!TERRAIN.ok) return Promise.resolve();
+    const ch = CITY3D.chimneys || [], n = ch.length/4;
+    if (n){ const q = new THREE.PlaneGeometry(1, 1), g = new THREE.InstancedBufferGeometry(); g.index = q.index; g.setAttribute('position', q.attributes.position); g.setAttribute('uv', q.attributes.uv);
+      const a = new Float32Array(n*PUFFS*4); for (let i=0;i<n;i++) for (let k=0;k<PUFFS;k++){ const o = (i*PUFFS + k)*4; a[o] = ch[i*4]; a[o+1] = ch[i*4+1]; a[o+2] = ch[i*4+2]; a[o+3] = k + Math.min(.999, ch[i*4+3]); }
+      g.setAttribute('aC', new THREE.InstancedBufferAttribute(a, 4)); g.instanceCount = n*PUFFS;
+      const m = new THREE.Mesh(g, smokeMat); m.frustumCulled = false; m.renderOrder = 40; m.raycast = ()=>{}; group.add(m); st.chimneys = n; }
+    // flocks: [centre x, z, radius, height over the ground, birds, speed (m/s, − = the other way), spread]
+    const F = [[420, -260, 140, 45, 26, 11, 9], [-520, 380, 110, 35, 14, -10, 6], [60, -60, 45, 24, 9, 8, 4], [-260, -620, 170, 60, 34, 12, 11], [820, 420, 90, 30, 11, -9, 5]];
+    const N = F.reduce((s, f)=>s + f[4], 0), aB = new Float32Array(N*4), aO = new Float32Array(N*4); let i = 0;
+    F.forEach((f, fi)=>{ const y0 = groundY(f[0], f[1]) + f[3]; for (let k=0;k<f[4];k++, i++){ const h = (fi*97 + k*31)%101/101, h2 = (fi*53 + k*71)%89/89, h3 = (fi*29 + k*13)%83/83;
+      aB.set([f[0], f[1], f[2], f[5]*(1 + (h - .5)*.05)], i*4); aO.set([(h - .5)*f[6]*2, y0 + (h2 - .5)*f[6], (h3 - .5)*f[6]*2, fi*100 + k*1.37 + h*20], i*4); } });
+    const bg = new THREE.InstancedBufferGeometry(); bg.setAttribute('position', birdGeo.attributes.position); bg.setAttribute('normal', birdGeo.attributes.normal);
+    bg.setAttribute('aB', new THREE.InstancedBufferAttribute(aB, 4)); bg.setAttribute('aO', new THREE.InstancedBufferAttribute(aO, 4)); bg.instanceCount = N;
+    const bm = new THREE.Mesh(bg, birdMat); bm.frustumCulled = false; bm.raycast = ()=>{}; group.add(bm); st.birds = N;
+    st.ready = true; return Promise.resolve();
+  }
+  function update(now){
+    if (!st.ready || !group.visible) return; uT.value = now/1000;
+    const se = ui.season, hr = sunUI.time, cold = se === 'winter' ? .36 : se === 'autumn' ? .17 : se === 'spring' ? ((hr < 9 || hr > 18) ? .08 : .02) : 0;
+    uFrac.value = cold*(hr > 6 && hr < 23 ? 1 : .5); uWindK.value = windU.uWind.value;
+    const day = THREE.MathUtils.clamp(sun.intensity/2.2, 0, 1); uDay.value = day;
+    uCol.value.setRGB(.78, .78, .8).multiplyScalar(.12 + .88*Math.max(day, hemi.intensity*.55)).lerp(scene.fog ? scene.fog.color : uCol.value, .25);
   }
   return {load, update, st, group};
 })();
@@ -5219,7 +5439,7 @@ const GIS = (()=>{
   const GY = -0.215;                                              // the garden's surrounding ground (see buildCity)
   const gY = (x, y)=>groundY(x, y);                               // the ground at a point (TERRAIN)
   const KEY = STORE_KEY + '-gis2';                               // v2: orthophoto on and trees off by default
-  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, rd:true, fn:true, cars:true, sl:true, lp:false, ls:true, lh:false, open:{}},
+  const st = Object.assign({on:{}, base:'ortho', top:'auto', lamps:true, furn:true, trees:false, vt:true, rd:true, fn:true, cars:true, sl:true, lf:true, lp:false, ls:true, lh:false, open:{}},
     (()=>{ try { return JSON.parse(localStorage.getItem(KEY) || '{}'); } catch(e){ return {}; } })());
   const save = ()=>{ try { localStorage.setItem(KEY, JSON.stringify(st)); } catch(e){} };
   const byK = Object.fromEntries(CAT.map(c=>[c.k, c]));
@@ -5432,7 +5652,7 @@ const GIS = (()=>{
       else if (t === 'schránka') items.push(['box', x, y, .45, 1.3, .35, 0xe7a11f, r]);
       else if (t === 'vývěska' || t === 'mapa') items.push(['box', x, y, 1.2, 1.9, .12, 0x5b6a5e, r]);
       else if (t === 'stojan na kola') items.push(['box', x, y, 1.8, .8, .5, 0x9aa3a6, r]);
-      else if (t === 'hřiště') items.push(['box', x, y, 1.4, 2.2, 1.4, 0xd06a3c, r]);
+      else if (t === 'hřiště') continue;                             // playgrounds: their equipment comes from OpenStreetMap (VLEIS)
       else items.push(['cyl', x, y, .3, 1, .3, 0x6d7377, 0]); }
     for (const w of V.waste){ const t = w.typ_odpadu_elist || '', [x, y] = w.p, r = hashStr(x + '/' + y)%628/100;
       const c = BIN_COL[w.barva_obj_type_8] ?? WASTE_COL[t] ?? 0x4a4f52;
@@ -5450,7 +5670,7 @@ const GIS = (()=>{
   let built = false;
   function build3D(){ if (built || !V) return; built = true; buildLamps(); buildFurniture(); apply3D(); shadowDirty = true; }
   function apply3D(){                                            // the village-wide trees (VTREES) took over from the 378 found here around the plot; the village's lights include the passport's
-    lampG.visible = st.lamps && !(st.sl && VLAMPS.st.ready); furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); VFENCES.group.visible = st.fn; VFENCES.update(true); VCARS.group.visible = st.cars; VLAMPS.group.visible = st.sl; VGRASS.group.visible = st.vt; shadowDirty = true; }
+    lampG.visible = st.lamps && !(st.sl && VLAMPS.st.ready); furnG.visible = st.furn; treeG.visible = false; VTREES.group.visible = st.vt; VROADS.group.visible = st.rd; VROADS.update(true); VFENCES.group.visible = st.fn; VFENCES.update(true); VCARS.group.visible = st.cars; VLAMPS.group.visible = st.sl; VGRASS.group.visible = st.vt; VLEIS.group.visible = st.furn; VLIFE.group.visible = st.lf; shadowDirty = true; }
   let nightK = -1, sunSig = '', ovLight = 1;
   function updateNight(){
     const sig = sunUI.day + '|' + sunUI.time; if (sig === sunSig) return; sunSig = sig;
@@ -5623,7 +5843,7 @@ const GIS = (()=>{
         if (on) h += `<div class="row gis-sub"><label for="op-${c.k}">Opacity</label><input id="op-${c.k}" type="range" min="0.1" max="1" step="0.05" value="${st.on[c.k]}" data-op="${c.k}">${c.leg ? `<button class="btn gis-legb" data-leg="${c.k}" aria-expanded="false">Legend</button>` : ''}</div>${c.k === 'up25' || c.k === 'up21' ? `<p class="note">${ZONE_CODES}</p>` : ''}<div class="gis-leg" id="leg-${c.k}" hidden></div>`;
         h += `</div>`; }
       h += `</details>`; }
-    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn','Benches, hydrants, stops, bins & containers'],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],['rd',`Roads, pavements, kerbs and crossings (${VROADS.st.km ? Math.round(VROADS.st.km) + ' km' : '…'})`],['fn',`Garden fences, walls and hedges (${VFENCES.st.km ? Math.round(VFENCES.st.km) + ' km' : '…'})`],['cars',`Parked cars from the aerial photo (${VCARS.st.parked || '…'}) and traffic`],['sl',`Street lights of the whole village (${VLAMPS.st.n ? VLAMPS.st.n.toLocaleString('en') : '…'}), lit after dusk`],
+    h += `<h3>3D from the data</h3>` + [['lamps',`Street lights (${V?.lamps.length ?? '…'}), lit after sunset`],['furn',`Benches, hydrants, stops, bins & containers; sports pitches (${VLEIS.st.pitches || '…'}) and playgrounds`],['vt',`Trees measured from the air, 4 km round (${VTREES.st.n ? VTREES.st.n.toLocaleString('en') : '…'})`],['rd',`Roads, pavements, kerbs and crossings (${VROADS.st.km ? Math.round(VROADS.st.km) + ' km' : '…'})`],['fn',`Garden fences, walls and hedges (${VFENCES.st.km ? Math.round(VFENCES.st.km) + ' km' : '…'})`],['cars',`Parked cars from the aerial photo (${VCARS.st.parked || '…'}) and traffic`],['sl',`Street lights of the whole village (${VLAMPS.st.n ? VLAMPS.st.n.toLocaleString('en') : '…'}), lit after dusk`],['lf','Chimney smoke in the cold months, birds over the fields'],
       ['ls','Street names'],['lp','Parcel numbers'],['lh','House numbers']].map(([k, t])=>`<label class="check"><input type="checkbox" data-g3="${k}"${st[k] ? ' checked' : ''}> ${t}</label>`).join('');
     h += `<p class="note">Sources: village map portal Chýně (GisOnline.cz, © TopGis, © Obec Chýně), © ČÚZK (cadastre, RÚIAN, DTM, orthophotos, DMR5G, DMP OK), © CENIA (military surveys), flood zones © MŽP/VÚV. Read in December 2026; the portal itself is always newer.</p>`;
     el.innerHTML = h; wire();
@@ -7910,7 +8130,7 @@ function loop(now){
   const moving = trackMotion(now);
   if (envDirty && now-lastEnv > 250) updateEnv();
   if (!photo && Q().reflect && (reflFace >= 0 || (reflDirty && now-lastRefl > (moving ? 1500 : 600)))) stepReflections();
-  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); VROADS.update(); VFENCES.update(); VCARS.update(now); VGRASS.update(now); stonesLOD(); }
+  if (!photo){ updateBatches(); scheduleShadows(now, moving); schedulePost(moving); scheduleResolution(moving, frameMs); updateNeighbours(); VTREES.update(); VROADS.update(); VFENCES.update(); VCARS.update(now); VGRASS.update(now); VLIFE.update(now); stonesLOD(); }
   GIS.tick(now); XMAS.tick(now);
   renderFrame();
   if (photo && now-photoStatusT > 250){ photoStatusT = now;
@@ -7927,7 +8147,7 @@ groundSeason(ui.season); mat.lawn.color.setHex(SEASON[ui.season].lawn); setSeaso
 if (!ownSince) applyCam(DEFAULT_CAM);
 initDone = true;
 document.getElementById('app').classList.remove('booting');
-setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()).then(()=>VFENCES.load()).then(()=>VCARS.load()).then(()=>VLAMPS.load()).then(()=>VGRASS.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
+setTimeout(()=>CITY3D.load().then(()=>VTREES.load()).then(()=>VEXTRA.load()).then(()=>VROADS.load()).then(()=>VFENCES.load()).then(()=>VCARS.load()).then(()=>VLAMPS.load()).then(()=>VGRASS.load()).then(()=>VLEIS.load()).then(()=>VLIFE.load()), 30);     // the village, its trees, ponds and power lines come in right after the first frames
 
 /* ---------- start-up ----------
    Compiling shaders is the slowest part of loading. Every program the first frame needs is created up front and
